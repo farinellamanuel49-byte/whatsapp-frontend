@@ -1,8 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
-import '../apple_music_service.dart';
 import '../download_manager.dart';
+import '../lora_service.dart';
 import '../player_service.dart';
 import '../playlist_service.dart';
 import '../sync_service.dart';
@@ -21,7 +21,15 @@ class _DownloadsPageState extends State<DownloadsPage> {
 
   /// Sincronizza manualmente (ri-sync) tutti i brani audio completati.
   Future<void> _syncWithAppleMusic() async {
-    final apple = context.read<AppleMusicService>();
+    final lora = context.read<LoraService>();
+    if (!lora.connected) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Collega prima il tuo account Apple Music nella scheda Lora.'),
+        ),
+      );
+      return;
+    }
     final dm = context.read<DownloadManager>();
     final done = dm.items.where((e) => e.finished && e.audio).toList();
     if (done.isEmpty) {
@@ -32,26 +40,20 @@ class _DownloadsPageState extends State<DownloadsPage> {
     }
     final queries = done.map((e) => e.syncTerm).where((q) => q.isNotEmpty).toSet().toList();
     setState(() => _syncing = true);
-    try {
-      final res = await apple.syncQueriesToLibrary(queries);
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'Apple Music: ${res.added} brani aggiunti alla libreria'
-            '${res.notFound > 0 ? ' · ${res.notFound} non trovati' : ''}'
-            '${res.failed > 0 ? ' · ${res.failed} errori' : ''}',
-          ),
-        ),
-      );
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Sincronizzazione fallita: $e')),
-      );
-    } finally {
-      if (mounted) setState(() => _syncing = false);
+    var ok = 0;
+    for (final q in queries) {
+      if (await lora.syncQuery(q) > 0) ok++;
     }
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          'Apple Music (Lora): $ok brani aggiunti alla libreria'
+          '${queries.length - ok > 0 ? ' · ${queries.length - ok} non trovati' : ''}',
+        ),
+      ),
+    );
+    setState(() => _syncing = false);
   }
 
   bool _syncingYT = false;
@@ -163,7 +165,7 @@ class _DownloadsPageState extends State<DownloadsPage> {
   Widget build(BuildContext context) {
     final dm = context.watch<DownloadManager>();
     final done = dm.items.where((e) => e.finished && e.filePath != null).toList();
-    final apple = context.watch<AppleMusicService>();
+    final lora = context.watch<LoraService>();
     final ytMusic = context.watch<YouTubeMusicService>();
     final sync = context.watch<SyncService>();
 
@@ -181,12 +183,12 @@ class _DownloadsPageState extends State<DownloadsPage> {
                 ),
               ),
             ),
-          if (apple.supported && apple.autoSyncedCount > 0)
+          if (lora.connected && lora.syncedCount > 0)
             Center(
               child: Padding(
                 padding: const EdgeInsets.only(right: 8),
                 child: Text(
-                  '${apple.autoSyncedCount} su Apple Music',
+                  '${lora.syncedCount} su Apple Music',
                   style: const TextStyle(fontSize: 12, color: Color(0xFF4FE3C0)),
                 ),
               ),
@@ -203,9 +205,9 @@ class _DownloadsPageState extends State<DownloadsPage> {
                   : const Icon(Icons.music_note),
               onPressed: _syncingYT ? null : _syncWithYouTubeMusic,
             ),
-          if (apple.supported && dm.items.any((e) => e.finished && e.audio))
+          if (lora.connected && dm.items.any((e) => e.finished && e.audio))
             IconButton(
-              tooltip: 'Sincronizza con Apple Music',
+              tooltip: 'Sincronizza con Apple Music (Lora)',
               icon: _syncing
                   ? const SizedBox(
                       width: 18,

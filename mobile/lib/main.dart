@@ -1,14 +1,14 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import 'api_client.dart';
-import 'apple_music_service.dart';
 import 'config.dart';
 import 'download_manager.dart';
 import 'lora_service.dart';
 import 'player_service.dart';
 import 'playlist_service.dart';
-import 'screens/apple_music_page.dart';
 import 'screens/downloads_page.dart';
 import 'screens/lora_page.dart';
 import 'screens/playlists_page.dart';
@@ -23,7 +23,6 @@ Future<void> main() async {
   await settings.load();
 
   final api = ApiClient(settings);
-  final appleMusic = AppleMusicService(settings);
   final downloads = DownloadManager(api);
   final playlists = PlaylistService();
   final ytMusic = YouTubeMusicService();
@@ -52,8 +51,6 @@ Future<void> main() async {
       }
     } else if (ytMusic.supported && ytMusic.configured) {
       await ytMusic.syncQuery(item.syncTerm);
-    } else {
-      await appleMusic.autoSyncTrack(item.syncTerm);
     }
   };
 
@@ -72,7 +69,6 @@ Future<void> main() async {
         ChangeNotifierProvider.value(value: sync),
         ChangeNotifierProvider.value(value: lora),
         ChangeNotifierProvider(create: (_) => PlayerService()),
-        ChangeNotifierProvider.value(value: appleMusic),
       ],
       child: const MusicDownloaderApp(),
     ),
@@ -84,7 +80,7 @@ class MusicDownloaderApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isIOS = context.read<AppleMusicService>().supported;
+    final isIOS = Platform.isIOS;
     return MaterialApp(
       title: 'Downloader Musicale',
       debugShowCheckedModeBanner: false,
@@ -120,7 +116,6 @@ class _HomeShellState extends State<_HomeShell> {
       const SearchPage(),
       const DownloadsPage(),
       const PlaylistsPage(),
-      if (widget.showAppleMusic) const AppleMusicPage(),
       if (widget.showAppleMusic) const LoraPage(),
     ];
 
@@ -149,16 +144,11 @@ class _HomeShellState extends State<_HomeShell> {
             icon: Icon(Icons.queue_music),
             label: 'Playlist',
           ),
-          if (widget.showAppleMusic) ...[
-            const NavigationDestination(
-              icon: Icon(Icons.apple),
-              label: 'Apple Music',
-            ),
+          if (widget.showAppleMusic)
             const NavigationDestination(
               icon: Icon(Icons.sync_alt),
               label: 'Lora',
             ),
-          ],
         ],
       ),
     );

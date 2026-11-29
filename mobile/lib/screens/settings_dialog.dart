@@ -1,7 +1,8 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
-import '../apple_music_service.dart';
 import '../config.dart';
 import '../youtube_music_service.dart';
 
@@ -22,9 +23,6 @@ class _SettingsDialog extends StatefulWidget {
 
 class _SettingsDialogState extends State<_SettingsDialog> {
   late final TextEditingController _baseUrl;
-  late final TextEditingController _devToken;
-  late final TextEditingController _userToken;
-  late final TextEditingController _storefront;
   late final TextEditingController _sapisid;
   late final TextEditingController _syncUrl;
   late final TextEditingController _syncToken;
@@ -35,9 +33,6 @@ class _SettingsDialogState extends State<_SettingsDialog> {
     super.initState();
     final s = context.read<Settings>();
     _baseUrl = TextEditingController(text: s.baseUrl);
-    _devToken = TextEditingController(text: s.appleDeveloperToken);
-    _userToken = TextEditingController(text: s.appleUserToken);
-    _storefront = TextEditingController(text: s.appleStorefront);
     _sapisid = TextEditingController(
         text: context.read<YouTubeMusicService>().sapisid);
     _syncUrl = TextEditingController(text: s.syncServerUrl);
@@ -48,9 +43,6 @@ class _SettingsDialogState extends State<_SettingsDialog> {
   @override
   void dispose() {
     _baseUrl.dispose();
-    _devToken.dispose();
-    _userToken.dispose();
-    _storefront.dispose();
     _sapisid.dispose();
     _syncUrl.dispose();
     _syncToken.dispose();
@@ -60,11 +52,6 @@ class _SettingsDialogState extends State<_SettingsDialog> {
   Future<void> _save() async {
     final s = context.read<Settings>();
     await s.setBaseUrl(_baseUrl.text);
-    await s.saveAppleConfig(
-      developerToken: _devToken.text,
-      userToken: _userToken.text,
-      storefront: _storefront.text,
-    );
     await context.read<YouTubeMusicService>().saveSapisid(_sapisid.text);
     await s.saveSyncConfig(
       serverUrl: _syncUrl.text,
@@ -76,7 +63,7 @@ class _SettingsDialogState extends State<_SettingsDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final isIOS = context.read<AppleMusicService>().supported;
+    final isIOS = Platform.isIOS;
     final isAndroid = context.read<YouTubeMusicService>().supported;
     return AlertDialog(
       title: const Text('Impostazioni'),
@@ -93,38 +80,14 @@ class _SettingsDialogState extends State<_SettingsDialog> {
               keyboardType: TextInputType.url,
             ),
             const SizedBox(height: 12),
-            if (isIOS) ...[
-              const Divider(),
-              const Align(
-                alignment: Alignment.centerLeft,
-                child: Text('Apple Music (solo iOS)',
-                    style: TextStyle(fontWeight: FontWeight.w600)),
-              ),
-              const SizedBox(height: 8),
-              TextField(
-                controller: _devToken,
-                decoration: const InputDecoration(
-                  labelText: 'Developer token (JWT)',
-                  hintText: 'eyJ…',
-                ),
-                obscureText: true,
-              ),
-              TextField(
-                controller: _userToken,
-                decoration: const InputDecoration(
-                  labelText: 'Music-User-Token (opzionale)',
-                  hintText: 'per libreria e store privato',
-                ),
-                obscureText: true,
-              ),
-              TextField(
-                controller: _storefront,
-                decoration: const InputDecoration(
-                  labelText: 'Storefront',
-                  hintText: 'it',
+            if (isIOS)
+              const Padding(
+                padding: EdgeInsets.only(bottom: 12),
+                child: Text(
+                  'Apple Music: usa la scheda Lora per collegare il tuo account.',
+                  style: TextStyle(fontSize: 12, color: Colors.white54),
                 ),
               ),
-            ],
             if (isAndroid) ...[
               const Divider(),
               const Align(

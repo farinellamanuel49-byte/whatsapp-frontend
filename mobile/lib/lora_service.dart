@@ -302,6 +302,8 @@ fetch('https://amp-api.music.apple.com$path',{
     return status == 200 || status == 202;
   }
 
+  int syncedCount = 0;
+
   /// Cerca una canzone per testo libero e la aggiunge in libreria.
   /// Ritorna il numero di match trovati (0 = non trovato).
   Future<int> syncQuery(String query) async {
@@ -313,7 +315,12 @@ fetch('https://amp-api.music.apple.com$path',{
         .where((e) => e.isNotEmpty)
         .toList();
     if (ids.isEmpty) return 0;
-    return await addToLibrary(ids) ? ids.length : 0;
+    final ok = await addToLibrary(ids);
+    if (ok) {
+      syncedCount++;
+      notifyListeners();
+    }
+    return ok ? ids.length : 0;
   }
 
   void _log(String msg) {
