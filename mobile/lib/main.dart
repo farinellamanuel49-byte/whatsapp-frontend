@@ -42,7 +42,15 @@ Future<void> main() async {
       }
     }
     if (item.syncTerm.isEmpty) return;
-    if (ytMusic.supported && ytMusic.configured) {
+    // Lora (sessione web Apple Music) è la via primaria: non richiede
+    // Apple Developer account. Fallback: YouTube Music / API ufficiale.
+    if (lora.connected) {
+      try {
+        await lora.syncQuery(item.syncTerm);
+      } catch (_) {
+        // La sync non deve mai bloccare il flusso principale.
+      }
+    } else if (ytMusic.supported && ytMusic.configured) {
       await ytMusic.syncQuery(item.syncTerm);
     } else {
       await appleMusic.autoSyncTrack(item.syncTerm);

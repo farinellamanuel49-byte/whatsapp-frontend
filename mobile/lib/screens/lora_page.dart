@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:provider/provider.dart';
-import 'package:webview_flutter/webview_flutter.dart';
 
 import '../lora_service.dart';
 
@@ -24,11 +24,6 @@ class _LoraPageState extends State<LoraPage> {
     WidgetsBinding.instance.addPostFrameCallback((_) => _svc.probe());
   }
 
-  Future<void> _login() async {
-    setState(() => _showWeb = true);
-    // la webview resta aperta: l'utente fa login, poi "Fine" rprobe
-  }
-
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -47,6 +42,7 @@ class _LoraPageState extends State<LoraPage> {
   }
 
   Widget _buildWeb() {
+    final svc = _svc;
     return Column(
       children: [
         Container(
@@ -63,7 +59,7 @@ class _LoraPageState extends State<LoraPage> {
               ),
               TextButton(
                 onPressed: () async {
-                  await _svc.probe();
+                  await svc.probe();
                   if (mounted) setState(() => _showWeb = false);
                 },
                 child: const Text('Fine', style: TextStyle(color: Colors.white)),
@@ -72,91 +68,103 @@ class _LoraPageState extends State<LoraPage> {
           ),
         ),
         Expanded(
-          child: WebViewWidget(controller: _svc.ensureController()),
+          child: InAppWebView(
+            initialUrlRequest: URLRequest(url: WebUri(svcHomeUrl)),
+            initialSettings: svc.settings,
+            initialUserScripts: svc.initialUserScripts,
+            onWebViewCreated: svc.onControllerCreated,
+          ),
         ),
       ],
     );
   }
 
+  // url home esposto per la pagina
+  static const svcHomeUrl = 'https://music.apple.com';
+
   Widget _buildHome() {
-    return ListView(
-      padding: const EdgeInsets.all(16),
-      children: [
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
+    return ListenableBuilder(
+      listenable: _svc,
+      builder: (context, _) {
+        return ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Icon(
-                      _svc.connected ? Icons.check_circle : Icons.error_outline,
-                      color: _svc.connected ? Colors.green : Colors.orange,
+                    Row(
+                      children: [
+                        Icon(
+                          _svc.connected ? Icons.check_circle : Icons.error_outline,
+                          color: _svc.connected ? Colors.green : Colors.orange,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            _svc.status,
+                            style: const TextStyle(
+                                fontSize: 16, fontWeight: FontWeight.w600),
+                          ),
+                        ),
+                      ],
                     ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        _svc.status,
-                        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-                      ),
+                    const SizedBox(height: 8),
+                    const Text(
+                      'Lora aggiunge i brani scaricati alla tua libreria Apple Music '
+                      'usando la sessione web (serve un abbonamento Apple Music attivo).',
+                      style: TextStyle(fontSize: 12, color: Colors.white54),
+                    ),
+                    const SizedBox(height: 12),
+                    FilledButton.icon(
+                      onPressed: () => setState(() => _showWeb = true),
+                      icon: const Icon(Icons.login),
+                      label: Text(
+                          _svc.connected ? 'Ricollegati' : 'Accedi con Apple ID'),
                     ),
                   ],
                 ),
-                const SizedBox(height: 8),
-                const Text(
-                  'Lora aggiunge i brani scaricati alla tua libreria Apple Music '
-                  'usando la sessione web (serve un abbonamento Apple Music attivo).',
-                  style: TextStyle(fontSize: 12, color: Colors.white54),
-                ),
-                const SizedBox(height: 12),
-                FilledButton.icon(
-                  onPressed: _login,
-                  icon: const Icon(Icons.login),
-                  label: Text(_svc.connected ? 'Ricollegati' : 'Accedi con Apple ID'),
-                ),
-              ],
+              ),
             ),
-          ),
-        ),
-        const SizedBox(height: 12),
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(12),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'Diagnostica',
-                  style: TextStyle(fontWeight: FontWeight.w600),
+            const SizedBox(height: 12),
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Diagnostica',
+                      style: TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                    const SizedBox(height: 8),
+                    SizedBox(
+                      height: 220,
+                      child: _svc.log.isEmpty
+                          ? const Center(
+                              child: Text(
+                                  'Nessun dato — premi rinfresca o login',
+                                  style: TextStyle(
+                                      color: Colors.white38, fontSize: 12)),
+                            )
+                          : ListView.builder(
+                              itemCount: _svc.log.length,
+                              itemBuilder: (_, i) => Text(
+                                _svc.log[i],
+                                style: const TextStyle(
+                                    fontSize: 11, fontFamily: 'monospace'),
+                              ),
+                            ),
+                    ),
+                  ],
                 ),
-                const SizedBox(height: 8),
-                SizedBox(
-                  height: 220,
-                  child: ListenableBuilder(
-                    listenable: _svc,
-                    builder: (context, _) {
-                      if (_svc.log.isEmpty) {
-                        return const Center(
-                          child: Text('Nessun dato — premi rinfresca o login',
-                              style: TextStyle(color: Colors.white38, fontSize: 12)),
-                        );
-                      }
-                      return ListView.builder(
-                        itemCount: _svc.log.length,
-                        itemBuilder: (_, i) => Text(
-                          _svc.log[i],
-                          style: const TextStyle(fontSize: 11, fontFamily: 'monospace'),
-                        ),
-                      );
-                    },
-                  ),
-                ),
-              ],
+              ),
             ),
-          ),
-        ),
-      ],
+          ],
+        );
+      },
     );
   }
 }
