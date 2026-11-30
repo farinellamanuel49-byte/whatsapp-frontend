@@ -84,11 +84,13 @@ class _DownloadsPageState extends State<DownloadsPage> {
       if (await yt.syncQuery(q)) ok++;
     }
     if (!mounted) return;
+    final err = yt.lastError.isNotEmpty && ok == 0 ? '\n${yt.lastError}' : '';
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
           'YouTube Music: $ok brani aggiunti ai Mi piace'
-          '${queries.length - ok > 0 ? ' · ${queries.length - ok} non trovati' : ''}',
+          '${queries.length - ok > 0 ? ' · ${queries.length - ok} non trovati' : ''}'
+          '$err',
         ),
       ),
     );

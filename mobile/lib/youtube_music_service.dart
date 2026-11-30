@@ -19,7 +19,7 @@ class YouTubeMusicService extends ChangeNotifier {
   static const _kSapisid = 'ytmusic_sapisid';
   static const _origin = 'https://music.youtube.com';
   static const _apiKey = 'AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8';
-  static const _clientVersion = '1.20241201.01.00';
+  static const _clientVersion = '1.20260707.12.00';
 
   final Dio _dio = Dio(BaseOptions(
     connectTimeout: const Duration(seconds: 15),
@@ -30,6 +30,7 @@ class YouTubeMusicService extends ChangeNotifier {
   String sapisid = '';
   int syncedCount = 0;
   int failedCount = 0;
+  String lastError = '';
 
   bool get configured => sapisid.trim().isNotEmpty;
   bool get supported => !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
@@ -83,8 +84,14 @@ class YouTubeMusicService extends ChangeNotifier {
         }),
       );
       final id = _findFirstVideoId(res.data);
+      if (id == null) lastError = 'Nessun brano trovato per "$query"';
       return id;
-    } catch (_) {
+    } on DioException catch (e) {
+      lastError = 'Search HTTP ${e.response?.statusCode ?? '-'}: '
+          '${_short(e.response?.data?.toString() ?? e.message)}';
+      return null;
+    } catch (e) {
+      lastError = 'Search: $e';
       return null;
     }
   }
@@ -109,7 +116,12 @@ class YouTubeMusicService extends ChangeNotifier {
         }),
       );
       return true;
-    } catch (_) {
+    } on DioException catch (e) {
+      lastError = 'Like HTTP ${e.response?.statusCode ?? '-'}: '
+          '${_short(e.response?.data?.toString() ?? e.message)}';
+      return false;
+    } catch (e) {
+      lastError = 'Like: $e';
       return false;
     }
   }
@@ -132,6 +144,9 @@ class YouTubeMusicService extends ChangeNotifier {
     notifyListeners();
     return ok;
   }
+
+  static String _short(String s) =>
+      s.length > 200 ? '${s.substring(0, 200)}…' : s;
 
   /// Cerca il primo videoId nel JSON annidato della risposta search.
   /// I risultati canzone hanno playlistItemData.videoId.
