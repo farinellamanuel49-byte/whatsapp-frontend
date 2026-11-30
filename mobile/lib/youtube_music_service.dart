@@ -88,7 +88,7 @@ class YouTubeMusicService extends ChangeNotifier {
       return id;
     } on DioException catch (e) {
       lastError = 'Search HTTP ${e.response?.statusCode ?? '-'}: '
-          '${_short(e.response?.data?.toString() ?? e.message)}';
+          '${_short(e.response?.data?.toString() ?? e.message ?? 'errore di rete')}';
       return null;
     } catch (e) {
       lastError = 'Search: $e';
@@ -118,7 +118,7 @@ class YouTubeMusicService extends ChangeNotifier {
       return true;
     } on DioException catch (e) {
       lastError = 'Like HTTP ${e.response?.statusCode ?? '-'}: '
-          '${_short(e.response?.data?.toString() ?? e.message)}';
+          '${_short(e.response?.data?.toString() ?? e.message ?? 'errore di rete')}';
       return false;
     } catch (e) {
       lastError = 'Like: $e';
