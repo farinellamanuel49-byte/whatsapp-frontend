@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../config.dart';
 import '../youtube_music_service.dart';
@@ -23,18 +24,17 @@ class _SettingsDialog extends StatefulWidget {
 
 class _SettingsDialogState extends State<_SettingsDialog> {
   late final TextEditingController _baseUrl;
-  late final TextEditingController _sapisid;
   late final TextEditingController _syncUrl;
   late final TextEditingController _syncToken;
   late bool _syncAuto;
+  bool _ytBusy = false;
+  String? _ytCode;
 
   @override
   void initState() {
     super.initState();
     final s = context.read<Settings>();
     _baseUrl = TextEditingController(text: s.baseUrl);
-    _sapisid = TextEditingController(
-        text: context.read<YouTubeMusicService>().sapisid);
     _syncUrl = TextEditingController(text: s.syncServerUrl);
     _syncToken = TextEditingController(text: s.syncToken);
     _syncAuto = s.syncAutoUpload;
@@ -43,7 +43,6 @@ class _SettingsDialogState extends State<_SettingsDialog> {
   @override
   void dispose() {
     _baseUrl.dispose();
-    _sapisid.dispose();
     _syncUrl.dispose();
     _syncToken.dispose();
     super.dispose();
@@ -52,13 +51,41 @@ class _SettingsDialogState extends State<_SettingsDialog> {
   Future<void> _save() async {
     final s = context.read<Settings>();
     await s.setBaseUrl(_baseUrl.text);
-    await context.read<YouTubeMusicService>().saveSapisid(_sapisid.text);
     await s.saveSyncConfig(
       serverUrl: _syncUrl.text,
       token: _syncToken.text,
       autoUpload: _syncAuto,
     );
     if (mounted) Navigator.of(context).pop();
+  }
+
+  Future<void> _connectYouTubeMusic() async {
+    final yt = context.read<YouTubeMusicService>();
+    setState(() {
+      _ytBusy = true;
+      _ytCode = null;
+    });
+    try {
+      final auth = await yt.beginConnect();
+      if (!mounted) return;
+      setState(() => _ytCode = auth.userCode);
+      await launchUrl(Uri.parse(auth.verificationUrl),
+          mode: LaunchMode.externalApplication);
+      final ok = await yt.completeConnect(auth);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(ok
+            ? 'YouTube Music collegato'
+            : 'Connessione fallita: ${yt.lastError}'),
+      ));
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('Errore: $e')));
+      }
+    } finally {
+      if (mounted) setState(() => _ytBusy = false);
+    }
   }
 
   @override
@@ -88,29 +115,70 @@ class _SettingsDialogState extends State<_SettingsDialog> {
                   style: TextStyle(fontSize: 12, color: Colors.white54),
                 ),
               ),
-            if (isAndroid) ...[
+            if (isAndroid || isIOS) ...[
               const Divider(),
               const Align(
                 alignment: Alignment.centerLeft,
-                child: Text('YouTube Music (solo Android)',
+                child: Text('YouTube Music',
                     style: TextStyle(fontWeight: FontWeight.w600)),
               ),
               const SizedBox(height: 8),
-              TextField(
-                controller: _sapisid,
-                decoration: const InputDecoration(
-                  labelText: 'Cookie SAPISID',
-                  hintText: 'da music.youtube.com → DevTools → Cookies',
-                ),
-                obscureText: true,
-              ),
-              const SizedBox(height: 4),
-              const Text(
-                'Come trovarlo: apri music.youtube.com nel browser, '
-                'F12 → Application → Cookies → copia il valore di SAPISID. '
-                'I brani scaricati verranno aggiunti ai "Mi piace" di YouTube Music.',
-                style: TextStyle(fontSize: 11, color: Colors.white54),
-              ),
+              Builder(builder: (context) {
+                final yt = context.watch<YouTubeMusicService>();
+                if (yt.configured) {
+                  return Row(
+                    children: [
+                      const Icon(Icons.check_circle,
+                          color: Colors.greenAccent, size: 20),
+                      const SizedBox(width: 8),
+                      const Expanded(
+                        child: Text('Account Google collegato',
+                            style: TextStyle(fontSize: 13)),
+                      ),
+                      TextButton(
+                        onPressed: () => yt.disconnect(),
+                        child: const Text('Scollega'),
+                      ),
+                    ],
+                  );
+                }
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    FilledButton.tonalIcon(
+                      onPressed: _ytBusy ? null : _connectYouTubeMusic,
+                      icon: _ytBusy
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2))
+                          : const Icon(Icons.link, size: 18),
+                      label: Text(_ytBusy
+                          ? 'In attesa di autorizzazione…'
+                          : 'Collega account Google'),
+                    ),
+                    if (_ytCode != null)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 8),
+                        child: Text(
+                          'Codice: $_ytCode — inseriscilo su google.com/device',
+                          style: const TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                              color: Colors.amberAccent),
+                        ),
+                      ),
+                    const SizedBox(height: 4),
+                    const Text(
+                      'Si apre google.com/device: inserisci il codice e '
+                      'autorizza una volta sola. I brani scaricati verranno '
+                      'aggiunti ai "Mi piace" di YouTube Music.',
+                      style:
+                          TextStyle(fontSize: 11, color: Colors.white54),
+                    ),
+                  ],
+                );
+              }),
             ],
             if (isIOS) ...[
             const Divider(),
