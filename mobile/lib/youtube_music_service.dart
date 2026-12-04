@@ -269,14 +269,21 @@ class YouTubeMusicService extends ChangeNotifier {
       s.length > 200 ? '${s.substring(0, 200)}…' : s;
 
   /// Cerca il primo videoId nel JSON annidato della risposta search.
-  /// I risultati canzone hanno playlistItemData.videoId.
+  /// WEB_REMIX usa playlistItemData.videoId, TVHTML5 usa
+  /// lockupViewModel → watchEndpoint.videoId.
   String? _findFirstVideoId(dynamic node) {
     if (node is Map<String, dynamic>) {
-      // musicResponsiveListItemRenderer → playlistItemData
+      final vid = node['videoId'];
+      if (vid is String && vid.isNotEmpty) return vid;
+      final watch = node['watchEndpoint'];
+      if (watch is Map<String, dynamic>) {
+        final wvid = watch['videoId'];
+        if (wvid is String && wvid.isNotEmpty) return wvid;
+      }
       final playlistItem = node['playlistItemData'];
       if (playlistItem is Map<String, dynamic>) {
-        final vid = playlistItem['videoId'];
-        if (vid is String && vid.isNotEmpty) return vid;
+        final pvid = playlistItem['videoId'];
+        if (pvid is String && pvid.isNotEmpty) return pvid;
       }
       for (final v in node.values) {
         final found = _findFirstVideoId(v);
