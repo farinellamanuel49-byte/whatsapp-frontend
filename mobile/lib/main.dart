@@ -28,7 +28,7 @@ Future<void> main() async {
   final playlists = PlaylistService();
   final ytMusic = YouTubeMusicService();
   final sync = SyncService(settings);
-  final lora = LoraService();
+  final lora = LoraService(sync);
 
   // A fine download: upload al Pi (se configurato), poi sync store
   // musicali (YouTube Music Android / Apple Music iOS).

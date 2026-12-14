@@ -24,13 +24,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use axum::{
     Router,
     body::Body,
-    extract::{Path, State, WebSocketUpgrade},
+    extract::{Path, Query, State, WebSocketUpgrade},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Json, Response},
     routing::{get, post},
 };
 use futures_util::{SinkExt, StreamExt};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
@@ -321,6 +321,193 @@ async fn status(State(s): State<AppState>, headers: HeaderMap) -> Response {
     Json(json!(last)).into_response()
 }
 
+// ---------------- Lora / Apple Music (amp-api) ----------------
+
+/// Developer JWT pubblico del web player Apple Music (fallback).
+const LORA_FALLBACK_JWT: &str = "eyJ0eXAiOiJKV1QiLCJhbGciOiJFUzI1NiIsImtpZCI6IldlYlBsYXlLaWQifQ.eyJpc3MiOiJBTVBXZWJQbGF5IiwiaWF0IjoxNzkzOTAwNzA4LCJleHAiOjE3OTk5NDg3MDgsInJvb3RfaHR0cHNfb3JpZ2luIjpbImFwcGxlLmNvbSJdfQ.7L-PYJHjO8PpFdhKS-OSkf_snyFvg5cq-JDERUs_N_UcUX9Vk0kf1WLatgDeEvhB_Arg1b5Tl-99G1v6hUwH0A";
+const LORA_CLIENT_VERSION: &str = "2646.4.0-external";
+const LORA_STOREFRONT: &str = "it";
+
+#[derive(Deserialize)]
+struct LoraAuth {
+    /// media-user-token catturato dalla webview del client (richiesto).
+    media_user_token: String,
+    /// Developer JWT: quello catturato dalla pagina, o omesso per fallback.
+    developer_token: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct LoraSearch {
+    #[serde(flatten)]
+    auth: LoraAuth,
+    term: String,
+}
+
+#[derive(Deserialize)]
+struct LoraLibrary {
+    #[serde(flatten)]
+    auth: LoraAuth,
+    /// id catalogo Apple Music (opzionale se c'è `query`).
+    ids: Option<Vec<String>>,
+    query: Option<String>,
+}
+
+fn lora_headers(auth: &LoraAuth) -> Vec<(&'static str, String)> {
+    vec![
+        (
+            "authorization",
+            format!(
+                "Bearer {}",
+                auth.developer_token
+                    .clone()
+                    .filter(|t| !t.is_empty())
+                    .unwrap_or_else(|| LORA_FALLBACK_JWT.to_string())
+            ),
+        ),
+        ("media-user-token", auth.media_user_token.clone()),
+        ("x-apple-client-version", LORA_CLIENT_VERSION.to_string()),
+        ("origin", "https://music.apple.com".to_string()),
+    ]
+}
+
+async fn lora_http(
+    method: reqwest::Method,
+    url: String,
+    auth: &LoraAuth,
+    body: Option<Value>,
+) -> Result<(u16, Value), String> {
+    let client = reqwest::Client::new();
+    let mut req = client.request(method, &url);
+    for (k, v) in lora_headers(auth) {
+        req = req.header(k, v);
+    }
+    if let Some(b) = body {
+        req = req.json(&b);
+    }
+    let resp = req.send().await.map_err(|e| format!("http: {e}"))?;
+    let status = resp.status().as_u16();
+    let text = resp.text().await.map_err(|e| format!("body: {e}"))?;
+    let json: Value = serde_json::from_str(&text).unwrap_or_else(|_| json!({"raw": text}));
+    Ok((status, json))
+}
+
+/// POST /api/lora/search {media_user_token, developer_token?, term}
+async fn lora_search(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<LoraSearch>,
+) -> Response {
+    if !check_auth(&s, &headers) {
+        return unauthorized();
+    }
+    let q = urlencoding(&payload.term);
+    let url = format!(
+        "https://amp-api.music.apple.com/v1/catalog/{}/search?term={}&types=songs&limit=5&l={}",
+        LORA_STOREFRONT, q, LORA_STOREFRONT
+    );
+    match lora_http(reqwest::Method::GET, url, &payload.auth, None).await {
+        Ok((status, data)) => {
+            // Semplifica: solo id/title/artist/album/artwork per ogni canzone.
+            let mut songs = Vec::new();
+            if let Some(results) = data
+                .pointer("/results/songs/data")
+                .and_then(|v| v.as_array())
+            {
+                for e in results {
+                    let attrs = e.get("attributes").cloned().unwrap_or(json!({}));
+                    songs.push(json!({
+                        "id": e.get("id"),
+                        "title": attrs.get("name"),
+                        "artist": attrs.get("artistName"),
+                        "album": attrs.get("albumName"),
+                        "artwork": attrs.pointer("/artwork/url"),
+                    }));
+                }
+            }
+            Json(json!({"status": status, "songs": songs})).into_response()
+        }
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({"error": e})),
+        )
+            .into_response(),
+    }
+}
+
+fn urlencoding(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '~' | ' ') {
+                if c == ' ' { "%20".to_string() } else { c.to_string() }
+            } else {
+                let mut buf = [0u8; 4];
+                c.encode_utf8(&mut buf)
+                    .bytes()
+                    .map(|b| format!("%{b:02X}"))
+                    .collect()
+            }
+        })
+        .collect()
+}
+
+/// POST /api/lora/library {media_user_token, developer_token?, ids:[...]}
+/// Aggiunge i brani catalogo alla libreria Apple Music dell'utente.
+async fn lora_library(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<LoraLibrary>,
+) -> Response {
+    if !check_auth(&s, &headers) {
+        return unauthorized();
+    }
+    // Se c'è `query` invece di `ids`: cerca e aggiunge il primo risultato.
+    let ids: Vec<String> = match (&payload.ids, &payload.query) {
+        (Some(ids), _) if !ids.is_empty() => ids.clone(),
+        (_, Some(q)) => {
+            // Cerca il primo risultato e usa il suo id.
+            let qq = urlencoding(q);
+            let url = format!(
+                "https://amp-api.music.apple.com/v1/catalog/{}/search?term={}&types=songs&limit=1&l={}",
+                LORA_STOREFRONT, qq, LORA_STOREFRONT
+            );
+            match lora_http(reqwest::Method::GET, url, &payload.auth, None).await {
+                Ok((_, data)) => data
+                    .pointer("/results/songs/data/0/id")
+                    .and_then(|v| v.as_str())
+                    .map(|id| vec![id.to_string()])
+                    .unwrap_or_default(),
+                Err(_) => Vec::new(),
+            }
+        }
+        _ => Vec::new(),
+    };
+    if ids.is_empty() {
+        return Json(json!({"status": 0, "added": 0, "error": "nessun brano"})).into_response();
+    }
+    let qs = ids
+        .iter()
+        .map(|id| format!("ids[songs]={id}"))
+        .collect::<Vec<_>>()
+        .join("&");
+    let url = format!(
+        "https://amp-api.music.apple.com/v1/me/library?{}&l={}",
+        qs, LORA_STOREFRONT
+    );
+    match lora_http(reqwest::Method::POST, url, &payload.auth, None).await {
+        Ok((status, data)) => Json(json!({
+            "status": status,
+            "added": if status == 200 || status == 202 { ids.len() } else { 0 },
+            "data": data,
+        }))
+        .into_response(),
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({"error": e})),
+        )
+            .into_response(),
+    }
+}
+
 /// GET /api/sync/progress — WebSocket: streaming output rustunes.
 async fn progress_ws(
     ws: WebSocketUpgrade,
@@ -408,6 +595,8 @@ async fn main() {
         .route("/api/sync", post(run_sync))
         .route("/api/sync/status", get(status))
         .route("/api/sync/progress", get(progress_ws))
+        .route("/api/lora/search", post(lora_search))
+        .route("/api/lora/library", post(lora_library))
         .nest_service("/music", ServeDir::new("/home/pi/music"));
 
     let listener = tokio::net::TcpListener::bind(format!("{host}:{port}"))

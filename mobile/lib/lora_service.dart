@@ -5,6 +5,8 @@ import 'dart:collection';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 
+import 'sync_service.dart';
+
 /// Lora — sincronizzazione con Apple Music senza Apple Developer account.
 ///
 /// Usa la sessione web di music.apple.com (login Apple ID normale) e
@@ -16,7 +18,12 @@ import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 /// Fase 1: login + intercettazione token + test di lettura.
 /// Fase 2: ricerca catalogo e aggiunta brani in libreria.
 class LoraService extends ChangeNotifier {
-  LoraService();
+  LoraService([this.sync]);
+
+  /// Se configurato, le chiamate amp-api passano dal server Pi
+  /// (/api/lora/*) invece che dalla webview. Il token resta catturato
+  /// qui: ogni utente fa il proprio login Apple Music.
+  final SyncService? sync;
 
   /// Developer JWT pubblico del web player (kid WebPlayKid). Rotta
   /// ogni ~2 mesi: lo rileviamo dalla pagina, questo è fallback.
@@ -262,10 +269,16 @@ fetch('https://amp-api.music.apple.com$path',{
     return null;
   }
 
+  bool get _usePi => sync?.configured ?? false;
+  bool get _hasToken => mediaUserToken != null && mediaUserToken!.isNotEmpty;
+
   /// Cerca nel catalogo Apple Music canzoni per testo libero.
   /// Ritorna fino a 5 risultati [{id,title,artist,album,artwork}].
   Future<List<Map<String, dynamic>>> searchSongs(String term) async {
     if (!connected) return const [];
+    if (_usePi && _hasToken) {
+      return sync!.loraSearch(term, mediaUserToken!, developerToken);
+    }
     final q = Uri.encodeQueryComponent(term);
     final r = await _api(
         'GET',
@@ -295,6 +308,12 @@ fetch('https://amp-api.music.apple.com$path',{
   /// Ritorna true se la richiesta è accettata (202).
   Future<bool> addToLibrary(List<String> songIds) async {
     if (!connected || songIds.isEmpty) return false;
+    if (_usePi && _hasToken) {
+      final added = await sync!.loraAddToLibrary(
+          songIds, mediaUserToken!, developerToken);
+      _log('addToLibrary(${songIds.length}) via Pi → $added');
+      return added > 0;
+    }
     final ids = songIds.map((e) => 'ids[songs]=$e').join('&');
     final r = await _api('POST', '/v1/me/library?$ids&l=$_storefront');
     final status = r?['status'];
@@ -307,6 +326,15 @@ fetch('https://amp-api.music.apple.com$path',{
   /// Cerca una canzone per testo libero e la aggiunge in libreria.
   /// Ritorna il numero di match trovati (0 = non trovato).
   Future<int> syncQuery(String query) async {
+    if (_usePi && _hasToken) {
+      final added =
+          await sync!.loraSyncQuery(query, mediaUserToken!, developerToken);
+      if (added > 0) {
+        syncedCount++;
+        notifyListeners();
+      }
+      return added;
+    }
     final songs = await searchSongs(query);
     if (songs.isEmpty) return 0;
     final ids = songs

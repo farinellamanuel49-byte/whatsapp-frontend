@@ -127,4 +127,65 @@ class SyncService extends ChangeNotifier {
     await uploadFile(localPath, remoteName);
     await runSync();
   }
+
+  // ---------------- Lora / Apple Music via Pi ----------------
+
+  Map<String, dynamic> _loraAuth(String mediaUserToken, String? developerToken) => {
+        'media_user_token': mediaUserToken,
+        'developer_token': developerToken,
+      };
+
+  /// Cerca canzoni nel catalogo Apple Music tramite il Pi.
+  /// Ritorna la lista dei brani (fields come da /api/lora/search).
+  Future<List<Map<String, dynamic>>> loraSearch(
+      String term, String mediaUserToken, String? developerToken) async {
+    if (!configured) return const [];
+    try {
+      final r = await dio.post<Map<String, dynamic>>('/api/lora/search',
+          data: {
+            ..._loraAuth(mediaUserToken, developerToken),
+            'term': term,
+          });
+      final songs = r.data?['songs'];
+      if (songs is List) {
+        return songs.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+      }
+      return const [];
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  /// Aggiunge id catalogo Apple Music alla libreria utente via Pi.
+  /// Ritorna il numero di brani aggiunti (0 = fallito/non trovato).
+  Future<int> loraAddToLibrary(
+      List<String> ids, String mediaUserToken, String? developerToken) async {
+    if (!configured || ids.isEmpty) return 0;
+    try {
+      final r = await dio.post<Map<String, dynamic>>('/api/lora/library',
+          data: {
+            ..._loraAuth(mediaUserToken, developerToken),
+            'ids': ids,
+          });
+      return (r.data?['added'] as num?)?.toInt() ?? 0;
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  /// Cerca + aggiunge in un colpo solo (il Pi prende il primo risultato).
+  Future<int> loraSyncQuery(
+      String query, String mediaUserToken, String? developerToken) async {
+    if (!configured || query.trim().isEmpty) return 0;
+    try {
+      final r = await dio.post<Map<String, dynamic>>('/api/lora/library',
+          data: {
+            ..._loraAuth(mediaUserToken, developerToken),
+            'query': query.trim(),
+          });
+      return (r.data?['added'] as num?)?.toInt() ?? 0;
+    } catch (_) {
+      return 0;
+    }
+  }
 }
