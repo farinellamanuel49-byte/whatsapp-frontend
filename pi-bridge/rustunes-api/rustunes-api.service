@@ -7,7 +7,7 @@ Wants=network-online.target
 Type=simple
 User=pi
 Environment=SYNC_TOKEN=CAMBIA_QUESTO_TOKEN
-Environment=MUSIC_DIR=/home/pi/music/inbox
+Environment=MUSIC_DIR=/home/pi/music
 # Environment=IPHONE_ADDR=192.168.1.50   # opzionale: IP fisso iPhone
 Environment=RUSTUNES_BIN=/usr/local/bin/rustunes
 Environment=LISTEN_HOST=0.0.0.0

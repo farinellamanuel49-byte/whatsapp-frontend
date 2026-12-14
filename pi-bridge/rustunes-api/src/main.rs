@@ -10,7 +10,7 @@
 //!
 //! Env:
 //!   SYNC_TOKEN      (obbligatoria) bearer token condiviso con l'app
-//!   MUSIC_DIR       (default /home/pi/music/inbox)
+//!   MUSIC_DIR       (default /home/pi/music; file in inbox/ sotto)
 //!   IPHONE_ADDR     (opzionale) IP Wi-Fi iPhone -> --wifi-address
 //!   RUSTUNES_BIN    (default /usr/local/bin/rustunes)
 //!   LISTEN_HOST     (default 0.0.0.0)
@@ -19,6 +19,7 @@
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use axum::{
     Router,
@@ -42,8 +43,9 @@ struct AppState {
     music_dir: PathBuf,
     rustunes: String,
     iphone_addr: Option<String>,
-    run_lock: Arc<Mutex<()>>,
+    running: Arc<AtomicBool>,
     last_run: Arc<Mutex<LastRun>>,
+    output_buf: Arc<Mutex<String>>,
     progress_tx: broadcast::Sender<String>,
 }
 
@@ -209,17 +211,13 @@ async fn run_sync(State(s): State<AppState>, headers: HeaderMap) -> Response {
     if !check_auth(&s, &headers) {
         return unauthorized();
     }
-    let lock = s.run_lock.clone();
-    let guard = match lock.try_lock() {
-        Ok(g) => g,
-        Err(_) => {
-            return (
-                StatusCode::CONFLICT,
-                Json(json!({"error": "sync già in corso", "status": "running"})),
-            )
-                .into_response()
-        }
-    };
+    if s.running.swap(true, Ordering::SeqCst) {
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({"error": "sync già in corso", "status": "running"})),
+        )
+            .into_response();
+    }
 
     let dir = s.music_dir.join("inbox");
     let mut cmd = Command::new(&s.rustunes);
@@ -235,17 +233,20 @@ async fn run_sync(State(s): State<AppState>, headers: HeaderMap) -> Response {
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
+            s.running.store(false, Ordering::SeqCst);
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(json!({"error": format!("spawn rustunes: {e}")})),
             )
-                .into_response()
+                .into_response();
         }
     };
 
     // Stato iniziale
     {
         let mut last = s.last_run.lock().await;
+        let mut buf = s.output_buf.lock().await;
+        buf.clear();
         *last = LastRun {
             status: "running".into(),
             output: String::new(),
@@ -256,43 +257,56 @@ async fn run_sync(State(s): State<AppState>, headers: HeaderMap) -> Response {
     }
     let _ = s.progress_tx.send("__START__".to_string());
 
-    // Legge stdout+stderr riga per riga e le manda in broadcast.
+    // Legge stdout+stderr riga per riga: broadcast WS + buffer per /status.
     let tx = s.progress_tx.clone();
+    let tx_err = tx.clone();
+    let out_buf = s.output_buf.clone();
     let stdout = child.stdout.take().unwrap();
     let stderr = child.stderr.take().unwrap();
-    let tx2 = tx.clone();
     let out_task = tokio::spawn(async move {
         let mut lines = BufReader::new(stdout).lines();
         while let Ok(Some(line)) = lines.next_line().await {
             let _ = tx.send(format!("[out] {line}"));
+            let mut buf = out_buf.lock().await;
+            buf.push_str(&line);
+            buf.push('\n');
+            if buf.len() > 65536 {
+                let cut = buf.len() - 32768;
+                buf.drain(..cut);
+            }
         }
     });
+    let err_buf = s.output_buf.clone();
     let err_task = tokio::spawn(async move {
         let mut lines = BufReader::new(stderr).lines();
         while let Ok(Some(line)) = lines.next_line().await {
-            let _ = tx2.send(format!("[err] {line}"));
+            let _ = tx_err.send(format!("[err] {line}"));
+            let mut buf = err_buf.lock().await;
+            buf.push_str(&line);
+            buf.push('\n');
         }
     });
 
-    // Aspetta la fine in un task separato: lo stato finale arriva via WS.
-    let last_run = s.last_run.clone();
-    let progress_tx = s.progress_tx.clone();
+    // Attende la fine in background: lo stato finale arriva via WS/status.
+    let state = s.clone();
     tokio::spawn(async move {
         let status = child.wait().await;
         let _ = out_task.await;
         let _ = err_task.await;
         let rc = status.ok().and_then(|s| s.code());
         let ok = rc == Some(0);
-        let mut last = last_run.lock().await;
+        let output = state.output_buf.lock().await.clone();
+        let mut last = state.last_run.lock().await;
         last.status = if ok { "success" } else { "failed" }.into();
+        last.output = output;
         last.rc = rc;
         last.finished_at = Some(now_rfc3339());
-        let _ = progress_tx.send(if ok {
+        state.running.store(false, Ordering::SeqCst);
+        let _ = state.progress_tx.send(if ok {
             "__DONE__:success".to_string()
         } else {
             format!("__DONE__:failed:{}", rc.unwrap_or(-1))
         });
-        drop(guard);
     });
 
     Json(json!({"started": true, "dir": dir})).into_response()
@@ -364,7 +378,7 @@ async fn main() {
 
     let token = std::env::var("SYNC_TOKEN").expect("SYNC_TOKEN env richiesta");
     let music_dir = PathBuf::from(
-        std::env::var("MUSIC_DIR").unwrap_or_else(|_| "/home/pi/music/inbox".into()),
+        std::env::var("MUSIC_DIR").unwrap_or_else(|_| "/home/pi/music".into()),
     );
     let rustunes =
         std::env::var("RUSTUNES_BIN").unwrap_or_else(|_| "/usr/local/bin/rustunes".into());
@@ -381,8 +395,9 @@ async fn main() {
         music_dir,
         rustunes,
         iphone_addr,
-        run_lock: Arc::new(Mutex::new(())),
+        running: Arc::new(AtomicBool::new(false)),
         last_run: Arc::new(Mutex::new(LastRun::default())),
+        output_buf: Arc::new(Mutex::new(String::new())),
         progress_tx: tx,
     };
 

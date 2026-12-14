@@ -19,7 +19,7 @@ Auth: `Authorization: Bearer $SYNC_TOKEN` ovunque (anche WS).
 ## Variabili d'ambiente
 
 - `SYNC_TOKEN` — obbligatoria, token condiviso con l'app
-- `MUSIC_DIR` — default `/home/pi/music/inbox`
+- `MUSIC_DIR` — radice libreria (default `/home/pi/music`); upload in `MUSIC_DIR/inbox/`
 - `IPHONE_ADDR` — opzionale, IP Wi-Fi iPhone (passa `--wifi-address`)
 - `RUSTUNES_BIN` — default `/usr/local/bin/rustunes`
 - `LISTEN_HOST`/`LISTEN_PORT` — default `0.0.0.0:8787`
