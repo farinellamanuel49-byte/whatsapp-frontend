@@ -1,0 +1,75 @@
+format_version: "11"
+default_step_lib_source: https://github.com/bitrise-io/bitrise-steplib.git
+project_type: flutter
+
+workflows:
+  build_ipa:
+    description: Build IPA non firmato per AltStore
+    steps:
+      - activate-ssh-key@4: {}
+      - git-clone@8: {}
+
+      - script@1:
+          title: Install Flutter 3.50.0
+          inputs:
+            - content: |
+                #!/usr/bin/env bash
+                set -ex
+                export PATH="$PATH:$HOME/flutter/bin:$HOME/.pub-cache/bin"
+                if [ ! -d "$HOME/flutter" ]; then
+                  git clone https://github.com/flutter/flutter.git -b 3.50.0 "$HOME/flutter"
+                fi
+                flutter --version
+              timeout: 900
+
+      - script@1:
+          title: Flutter pub get + CocoaPods
+          workdir: mobile
+          inputs:
+            - content: |
+                #!/usr/bin/env bash
+                set -ex
+                export PATH="$PATH:$HOME/flutter/bin:$HOME/.pub-cache/bin"
+                flutter pub get
+                cd ios
+                pod install --repo-update
+              timeout: 900
+
+      - script@1:
+          title: Rimuovi entitlement MusicKit e build iOS senza firma
+          workdir: mobile
+          inputs:
+            - content: |
+                #!/usr/bin/env bash
+                set -ex
+                export PATH="$PATH:$HOME/flutter/bin:$HOME/.pub-cache/bin"
+                sed -i '' '/CODE_SIGN_ENTITLEMENTS/d' ios/Flutter/Debug.xcconfig ios/Flutter/Release.xcconfig
+                flutter build ios --release --no-codesign
+              timeout: 1800
+
+      - script@1:
+          title: Package IPA
+          workdir: mobile
+          inputs:
+            - content: |
+                #!/usr/bin/env bash
+                set -ex
+                rm -rf Payload app.ipa
+                mkdir Payload
+                cp -r build/ios/iphoneos/Runner.app Payload/
+                zip -qry app.ipa Payload
+                mkdir -p build/ios/ipa
+                cp app.ipa build/ios/ipa/MusicDownloader-unsigned.ipa
+
+      - deploy-to-bitrise-io@2:
+          title: Deploy IPA
+          inputs:
+            - deploy_path: mobile/build/ios/ipa/MusicDownloader-unsigned.ipa
+            - is_enable_public_page: "false"
+            - notification_urls: []
+
+app:
+  envs:
+    - opts:
+        is_expand: false
+      FLUTTER_VERSION: "3.50.0"
