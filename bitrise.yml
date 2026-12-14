@@ -17,7 +17,6 @@ workflows:
   build_ipa:
     description: Build IPA non firmato per AltStore
     steps:
-      - activate-ssh-key@4: {}
       - git-clone@8: {}
 
       - script@1:
