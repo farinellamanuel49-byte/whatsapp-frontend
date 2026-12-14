@@ -2,9 +2,9 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../config.dart';
+import '../widgets/ytmusic_login.dart';
 import '../youtube_music_service.dart';
 
 /// Impostazioni: URL del proxy API e (iOS) token Apple Music.
@@ -27,8 +27,6 @@ class _SettingsDialogState extends State<_SettingsDialog> {
   late final TextEditingController _syncUrl;
   late final TextEditingController _syncToken;
   late bool _syncAuto;
-  bool _ytBusy = false;
-  String? _ytCode;
 
   @override
   void initState() {
@@ -61,31 +59,7 @@ class _SettingsDialogState extends State<_SettingsDialog> {
 
   Future<void> _connectYouTubeMusic() async {
     final yt = context.read<YouTubeMusicService>();
-    setState(() {
-      _ytBusy = true;
-      _ytCode = null;
-    });
-    try {
-      final auth = await yt.beginConnect();
-      if (!mounted) return;
-      setState(() => _ytCode = auth.userCode);
-      await launchUrl(Uri.parse(auth.verificationUrl),
-          mode: LaunchMode.externalApplication);
-      final ok = await yt.completeConnect(auth);
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        content: Text(ok
-            ? 'YouTube Music collegato'
-            : 'Connessione fallita: ${yt.lastError}'),
-      ));
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('Errore: $e')));
-      }
-    } finally {
-      if (mounted) setState(() => _ytBusy = false);
-    }
+    await showYTMusicLogin(context, yt);
   }
 
   @override
@@ -146,32 +120,14 @@ class _SettingsDialogState extends State<_SettingsDialog> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     FilledButton.tonalIcon(
-                      onPressed: _ytBusy ? null : _connectYouTubeMusic,
-                      icon: _ytBusy
-                          ? const SizedBox(
-                              width: 16,
-                              height: 16,
-                              child: CircularProgressIndicator(strokeWidth: 2))
-                          : const Icon(Icons.link, size: 18),
-                      label: Text(_ytBusy
-                          ? 'In attesa di autorizzazione…'
-                          : 'Collega account Google'),
+                      onPressed: _connectYouTubeMusic,
+                      icon: const Icon(Icons.login, size: 18),
+                      label: const Text('Collega account Google'),
                     ),
-                    if (_ytCode != null)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 8),
-                        child: Text(
-                          'Codice: $_ytCode — inseriscilo su google.com/device',
-                          style: const TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w600,
-                              color: Colors.amberAccent),
-                        ),
-                      ),
                     const SizedBox(height: 4),
                     const Text(
-                      'Si apre google.com/device: inserisci il codice e '
-                      'autorizza una volta sola. I brani scaricati verranno '
+                      'Si apre una pagina di login Google nell\'app: '
+                      'accedi una volta sola. I brani scaricati verranno '
                       'aggiunti ai "Mi piace" di YouTube Music.',
                       style:
                           TextStyle(fontSize: 11, color: Colors.white54),

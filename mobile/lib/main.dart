@@ -15,6 +15,7 @@ import 'screens/playlists_page.dart';
 import 'screens/search_page.dart';
 import 'sync_service.dart';
 import 'widgets/player_bar.dart';
+import 'widgets/ytmusic_webview.dart';
 import 'youtube_music_service.dart';
 
 Future<void> main() async {
@@ -119,13 +120,23 @@ class _HomeShellState extends State<_HomeShell> {
       if (widget.showAppleMusic) const LoraPage(),
     ];
 
+    final ytMusic = context.read<YouTubeMusicService>();
+
     return Scaffold(
-      body: Column(
+      body: Stack(
         children: [
-          Expanded(
-            child: IndexedStack(index: _tab, children: pages),
+          Column(
+            children: [
+              Expanded(
+                child: IndexedStack(index: _tab, children: pages),
+              ),
+              const PlayerBar(),
+            ],
           ),
-          const PlayerBar(),
+          // Webview nascosta per le chiamate InnerTube di YouTube Music:
+          // mantiene i cookie Google sempre freschi.
+          if (ytMusic.supported)
+            YTMusicHiddenWebview(service: ytMusic),
         ],
       ),
       bottomNavigationBar: NavigationBar(

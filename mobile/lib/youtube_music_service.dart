@@ -1,226 +1,190 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:dio/dio.dart';
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// Credenziali restituite da [YouTubeMusicService.beginConnect].
-class YTMusicDeviceAuth {
-  const YTMusicDeviceAuth({
-    required this.userCode,
-    required this.deviceCode,
-    required this.verificationUrl,
-    required this.interval,
-    required this.expiresAt,
-  });
-
-  final String userCode;
-  final String deviceCode;
-  final String verificationUrl;
-  final Duration interval;
-  final DateTime expiresAt;
-}
-
-/// Sincronizzazione con YouTube Music via InnerTube (API interna) + OAuth 2.0
-/// device flow. L'utente collega il proprio account Google una sola volta:
-/// l'app ottiene un refresh token che non scade e genera da sola gli access
-/// token. Funziona su Android e iOS.
+/// Sincronizzazione con YouTube Music via InnerTube (API interna).
+///
+/// Auth: login Google una tantum in una webview (CookieManager condiviso).
+/// Le chiamate youtubei partono da una webview nascosta su
+/// music.youtube.com, quindi i cookie di sessione (SAPISID, PSIDTS…)
+/// sono allegati automaticamente e sempre freschi — niente copia manuale.
+/// L'header Authorization è SAPISIDHASH calcolato dal __Secure-3PAPISID.
 ///
 /// ATTENZIONE: InnerTube non è un'API pubblica — può cambiare o
 /// fallire senza preavviso ed è contro i ToS di YouTube.
 class YouTubeMusicService extends ChangeNotifier {
   YouTubeMusicService();
 
-  // OAuth client "TVs and Limited Input devices" del progetto Google Cloud
-  // dell'app. Il device flow è pensato per client installati.
-  static const _clientId =
-      '405846189224-3e3q60q09t3tadiq9tk34ce2pvleovb6.apps.googleusercontent.com';
-  static const _clientSecret = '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';
-  static const _scope = 'https://www.googleapis.com/auth/youtube';
-  static const _deviceCodeUrl =
-      'https://www.youtube.com/o/oauth2/device/code';
-  static const _tokenUrl = 'https://oauth2.googleapis.com/token';
-
-  static const _kRefreshToken = 'ytmusic_refresh_token';
-  static const _kAccessToken = 'ytmusic_access_token';
-  static const _kAccessExpiry = 'ytmusic_access_expiry';
-
+  static const _kSapisid = 'ytmusic_sapisid';
   static const _origin = 'https://music.youtube.com';
-  static const _clientVersion = '7.20241201';
+  static const _apiKey = 'AIzaSyC9XL3ZjWddXya6X74dJoCTL-WEYFDNX30';
+  static const _clientVersion = '1.20260707.12.00';
 
-  final Dio _dio = Dio(BaseOptions(
-    connectTimeout: const Duration(seconds: 15),
-    receiveTimeout: const Duration(seconds: 30),
-    headers: {'Content-Type': 'application/json'},
-  ));
-
-  String refreshToken = '';
-  String _accessToken = '';
-  DateTime _accessExpiry = DateTime.fromMillisecondsSinceEpoch(0);
+  String sapisid = '';
   int syncedCount = 0;
   int failedCount = 0;
   String lastError = '';
 
-  bool get configured => refreshToken.trim().isNotEmpty;
+  InAppWebViewController? _controller;
+  bool _pageReady = false;
+  Completer<void>? _pageCompleter;
+
+  bool get configured => sapisid.trim().isNotEmpty;
   bool get supported => !kIsWeb;
 
   Future<void> load() async {
     final p = await SharedPreferences.getInstance();
-    refreshToken = p.getString(_kRefreshToken) ?? '';
-    _accessToken = p.getString(_kAccessToken) ?? '';
-    _accessExpiry = DateTime.fromMillisecondsSinceEpoch(
-        p.getInt(_kAccessExpiry) ?? 0);
+    sapisid = p.getString(_kSapisid) ?? '';
     notifyListeners();
   }
 
-  /// Passo 1 del device flow: ottiene il codice da mostrare all'utente.
-  Future<YTMusicDeviceAuth> beginConnect() async {
-    final res = await _dio.post<String>(
-      _deviceCodeUrl,
-      data: {
-        'client_id': _clientId,
-        'scope': _scope,
-      },
-      options: Options(
-        contentType: Headers.formUrlEncodedContentType,
-      ),
-    );
-    final j = jsonDecode(res.data ?? '{}') as Map<String, dynamic>;
-    return YTMusicDeviceAuth(
-      userCode: j['user_code'] as String,
-      deviceCode: j['device_code'] as String,
-      verificationUrl: j['verification_url'] as String? ??
-          'https://www.google.com/device',
-      interval: Duration(seconds: (j['interval'] as num? ?? 5).toInt()),
-      expiresAt: DateTime.now().add(
-          Duration(seconds: (j['expires_in'] as num? ?? 1800).toInt())),
-    );
-  }
-
-  /// Passo 2: polling del token endpoint fino a quando l'utente completa
-  /// l'autorizazione su verificationUrl. Ritorna null se scade/rifiuta.
-  Future<bool> completeConnect(YTMusicDeviceAuth auth) async {
-    while (DateTime.now().isBefore(auth.expiresAt)) {
-      await Future.delayed(auth.interval);
-      try {
-        final res = await _dio.post<String>(
-          _tokenUrl,
-          data: {
-            'client_id': _clientId,
-            'client_secret': _clientSecret,
-            'grant_type': 'http://oauth.net/grant_type/device/1.0',
-            'code': auth.deviceCode,
-          },
-          options: Options(
-            contentType: Headers.formUrlEncodedContentType,
-          ),
-        );
-        final j = jsonDecode(res.data ?? '{}') as Map<String, dynamic>;
-        final rt = j['refresh_token'] as String?;
-        if (rt != null && rt.isNotEmpty) {
-          refreshToken = rt;
-          _storeTokens(j);
-          notifyListeners();
-          return true;
-        }
-      } on DioException catch (e) {
-        final body = e.response?.data?.toString() ?? '';
-        // authorization_pending / slow_down → continua il polling
-        if (!body.contains('authorization_pending') &&
-            !body.contains('slow_down')) {
-          lastError = 'OAuth: $body';
-          return false;
-        }
-      }
-    }
-    lastError = 'Codice scaduto: riprova la connessione';
-    return false;
+  /// Salva il sapisid estratto dai cookie dopo il login webview.
+  Future<void> saveSession(String value) async {
+    sapisid = value.trim();
+    final p = await SharedPreferences.getInstance();
+    await p.setString(_kSapisid, sapisid);
+    _pageReady = false;
+    notifyListeners();
   }
 
   Future<void> disconnect() async {
-    refreshToken = '';
-    _accessToken = '';
-    _accessExpiry = DateTime.fromMillisecondsSinceEpoch(0);
+    sapisid = '';
     final p = await SharedPreferences.getInstance();
-    await p.remove(_kRefreshToken);
-    await p.remove(_kAccessToken);
-    await p.remove(_kAccessExpiry);
+    await p.remove(_kSapisid);
     notifyListeners();
   }
 
-  Future<void> _storeTokens(Map<String, dynamic> j) async {
-    _accessToken = j['access_token'] as String? ?? _accessToken;
-    final expiresIn = (j['expires_in'] as num? ?? 3600).toInt();
-    _accessExpiry =
-        DateTime.now().add(Duration(seconds: expiresIn - 60));
-    final p = await SharedPreferences.getInstance();
-    await p.setString(_kRefreshToken, refreshToken);
-    await p.setString(_kAccessToken, _accessToken);
-    await p.setInt(_kAccessExpiry, _accessExpiry.millisecondsSinceEpoch);
+  /// Lettura cookie da CookieManager (inclusi gli HttpOnly).
+  /// Ritorna il primo tra __Secure-3PAPISID e SAPISID.
+  static Future<String> readSapisidFromCookies() async {
+    try {
+      final cookies = await CookieManager.instance()
+          .getCookies(url: WebUri(_origin));
+      String? secure3;
+      String? plain;
+      for (final c in cookies) {
+        if (c.name == '__Secure-3PAPISID') secure3 = c.value;
+        if (c.name == 'SAPISID') plain = c.value;
+      }
+      return secure3 ?? plain ?? '';
+    } catch (_) {
+      return '';
+    }
   }
 
-  /// Access token valido, rinnovato via refresh_token se scaduto.
-  Future<String?> _ensureAccessToken() async {
-    if (_accessToken.isNotEmpty && DateTime.now().isBefore(_accessExpiry)) {
-      return _accessToken;
+  /// Chiamato dalla webview nascosta quando il controller è pronto.
+  void attachController(InAppWebViewController c) {
+    _controller = c;
+    c.addJavaScriptHandler(
+      handlerName: 'ytmPageReady',
+      callback: (_) {
+        _pageReady = true;
+        _pageCompleter?.complete();
+        _pageCompleter = null;
+      },
+    );
+  }
+
+  /// Garantisce che la webview sia su music.youtube.com e pronta.
+  Future<bool> _ensurePage() async {
+    final c = _controller;
+    if (c == null) {
+      lastError = 'Webview non inizializzata';
+      return false;
     }
-    if (refreshToken.isEmpty) return null;
     try {
-      final res = await _dio.post<String>(
-        _tokenUrl,
-        data: {
-          'client_id': _clientId,
-          'client_secret': _clientSecret,
-          'grant_type': 'refresh_token',
-          'refresh_token': refreshToken,
-        },
-        options: Options(contentType: Headers.formUrlEncodedContentType),
-      );
-      final j = jsonDecode(res.data ?? '{}') as Map<String, dynamic>;
-      if (j['refresh_token'] is String) {
-        refreshToken = j['refresh_token'] as String;
+      final host = await c.evaluateJavascript(
+          source: 'window.location.host');
+      if ('$host' != 'music.youtube.com') {
+        _pageReady = false;
+        _pageCompleter = Completer<void>();
+        await c.loadUrl(urlRequest: URLRequest(url: WebUri(_origin)));
+        await _pageCompleter!.future.timeout(const Duration(seconds: 30));
       }
-      await _storeTokens(j);
-      return _accessToken.isEmpty ? null : _accessToken;
-    } on DioException catch (e) {
-      lastError =
-          'Refresh token HTTP ${e.response?.statusCode ?? '-'}: ${_short(e.response?.data?.toString() ?? e.message ?? 'errore')}';
-      return null;
+      return _pageReady;
+    } catch (e) {
+      lastError = 'Webview: $e';
+      return false;
     }
+  }
+
+  String _authHeader() {
+    final ts = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final input = '$ts $sapisid $_origin';
+    final hash = sha1.convert(utf8.encode(input)).toString();
+    return 'SAPISIDHASH ${ts}_$hash';
   }
 
   Map<String, dynamic> _context() => {
         'client': {
-          'clientName': 'TVHTML5',
+          'clientName': 'WEB_REMIX',
           'clientVersion': _clientVersion,
+          'hl': 'it',
+          'gl': 'IT',
         },
         'user': <String, dynamic>{},
       };
 
-  Future<Map<String, dynamic>?> _post(String path, Map<String, dynamic> body,
+  /// POST InnerTube eseguito dentro la webview: i cookie di sessione
+  /// vengono allegati automaticamente dal browser context.
+  Future<Map<String, dynamic>?> _post(
+      String path, Map<String, dynamic> extra,
       {String label = 'API'}) async {
-    final token = await _ensureAccessToken();
-    if (token == null) {
-      lastError = 'Account Google non collegato o sessione scaduta';
+    if (!configured) {
+      lastError = 'Account Google non collegato';
       return null;
     }
+    if (!await _ensurePage()) return null;
+    final c = _controller!;
+    final body = jsonEncode({
+      'context': _context(),
+      ...extra,
+    });
+    final url =
+        '$_origin/youtubei/v1/$path?alt=json&key=$_apiKey';
+    final auth = _authHeader();
+    // Escape per l'interpolazione in stringa JS.
+    final jsBody = body.replaceAll('\\', '\\\\').replaceAll("'", "\\'");
+    final jsAuth = auth.replaceAll('\\', '\\\\').replaceAll("'", "\\'");
+    final jsUrl = url.replaceAll('\\', '\\\\').replaceAll("'", "\\'");
+    const marker = '__ytmRes__';
+    final source = '''
+      window.$marker = null;
+      fetch('$jsUrl', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': '$jsAuth',
+        },
+        body: '$jsBody',
+        credentials: 'include',
+      }).then(r => r.text()).then(t => { window.$marker = t; })
+        .catch(e => { window.$marker = JSON.stringify({__err: String(e)}); });
+      'sent';
+    ''';
     try {
-      final res = await _dio.post<Map<String, dynamic>>(
-        '$_origin/youtubei/v1/$path',
-        data: {'context': _context(), ...body},
-        options: Options(headers: {
-          'Authorization': 'Bearer $token',
-          'X-Goog-AuthUser': '0',
-          'Origin': _origin,
-          'Referer': '$_origin/',
-          'X-Origin': _origin,
-        }),
-      );
-      return res.data;
-    } on DioException catch (e) {
-      lastError = '$label HTTP ${e.response?.statusCode ?? '-'}: '
-          '${_short(e.response?.data?.toString() ?? e.message ?? 'errore di rete')}';
+      await c.evaluateJavascript(source: source);
+      String? raw;
+      for (var i = 0; i < 60; i++) {
+        await Future.delayed(const Duration(milliseconds: 250));
+        final v = await c.evaluateJavascript(
+            source: 'window.$marker');
+        if (v != null && '$v' != 'null') {
+          raw = '$v';
+          break;
+        }
+      }
+      if (raw == null) {
+        lastError = '$label: timeout risposta webview';
+        return null;
+      }
+      final decoded = jsonDecode(raw);
+      if (decoded is Map<String, dynamic>) return decoded;
+      lastError = '$label: risposta non JSON';
       return null;
     } catch (e) {
       lastError = '$label: $e';
@@ -241,8 +205,8 @@ class YouTubeMusicService extends ChangeNotifier {
   /// Aggiunge un videoId ai "Brani piaciuti" (Liked Music) di YT Music.
   Future<bool> likeSong(String videoId) async {
     if (!configured) return false;
-    final data =
-        await _post('like/like', {'target': {'videoId': videoId}}, label: 'Like');
+    final data = await _post('like/like',
+        {'target': {'videoId': videoId}}, label: 'Like');
     return data != null;
   }
 
@@ -265,12 +229,9 @@ class YouTubeMusicService extends ChangeNotifier {
     return ok;
   }
 
-  static String _short(String s) =>
-      s.length > 200 ? '${s.substring(0, 200)}…' : s;
-
   /// Cerca il primo videoId nel JSON annidato della risposta search.
-  /// WEB_REMIX usa playlistItemData.videoId, TVHTML5 usa
-  /// lockupViewModel → watchEndpoint.videoId.
+  /// WEB_REMIX usa playlistItemData.videoId, ma accettiamo qualunque
+  /// videoId_/watchEndpoint presente (robustezza ai cambi di formato).
   String? _findFirstVideoId(dynamic node) {
     if (node is Map<String, dynamic>) {
       final vid = node['videoId'];
