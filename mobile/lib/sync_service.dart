@@ -1,4 +1,5 @@
-import 'dart:io' show File, Platform;
+import 'dart:convert';
+import 'dart:io' show File, Platform, WebSocket;
 
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
@@ -46,7 +47,18 @@ class SyncService extends ChangeNotifier {
     }
   }
 
-  /// Carica un file audio sul Pi (POST /api/sync/files/<name>).
+  /// Device visibili dal Pi su Wi-Fi (`rustunes device list`).
+  Future<Map<String, dynamic>> devices() async {
+    if (!configured) return {'devices': []};
+    try {
+      final r = await dio.get<Map<String, dynamic>>('/api/sync/devices');
+      return r.data ?? {};
+    } catch (e) {
+      return {'error': e.toString()};
+    }
+  }
+
+  /// Carica un file audio sul Pi (POST `/api/sync/files/<name>`).
   Future<void> uploadFile(String localPath, String remoteName) async {
     if (!configured) throw StateError('Sync server non configurato');
     final f = File(localPath);
@@ -64,13 +76,39 @@ class SyncService extends ChangeNotifier {
     );
   }
 
-  /// Lancia `rustunes sync` sul Pi verso l'iPhone.
+  /// Lancia `rustunes push` sul Pi verso l'iPhone (POST /api/sync).
+  /// L'output live arriva su [progressStream].
   Future<void> runSync() async {
     if (!configured) throw StateError('Sync server non configurato');
     await dio.post<Map<String, dynamic>>(
-      '/api/sync/run',
+      '/api/sync',
       data: {'action': 'sync'},
     );
+  }
+
+  /// Stream WebSocket con l'output live di rustunes.
+  /// Eventi: {"type":"status"|"start"|"log"|"done","data":...}
+  Stream<Map<String, dynamic>> progressStream() async* {
+    if (!configured) return;
+    var base = settings.syncServerUrl.trim();
+    if (base.endsWith('/')) base = base.substring(0, base.length - 1);
+    final wsBase = base.startsWith('https')
+        ? 'wss${base.substring(5)}'
+        : 'ws${base.substring(4)}';
+    final uri = Uri.parse('$wsBase/api/sync/progress');
+    final ws = await WebSocket.connect(uri.toString(), headers: {
+      'Authorization': 'Bearer ${settings.syncToken}',
+    });
+    await for (final msg in ws) {
+      if (msg is String) {
+        try {
+          final j = jsonDecode(msg);
+          if (j is Map<String, dynamic>) yield j;
+          if (j is Map && j['type'] == 'done') break;
+        } catch (_) {}
+      }
+    }
+    await ws.close();
   }
 
   /// Stato dell'ultimo run di rustunes.

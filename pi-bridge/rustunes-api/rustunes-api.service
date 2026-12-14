@@ -1,0 +1,20 @@
+[Unit]
+Description=rustunes-api — sync libreria Musica iPhone
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=pi
+Environment=SYNC_TOKEN=CAMBIA_QUESTO_TOKEN
+Environment=MUSIC_DIR=/home/pi/music/inbox
+# Environment=IPHONE_ADDR=192.168.1.50   # opzionale: IP fisso iPhone
+Environment=RUSTUNES_BIN=/usr/local/bin/rustunes
+Environment=LISTEN_HOST=0.0.0.0
+Environment=LISTEN_PORT=8787
+ExecStart=/home/pi/rustunes-api/target/release/rustunes-api
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

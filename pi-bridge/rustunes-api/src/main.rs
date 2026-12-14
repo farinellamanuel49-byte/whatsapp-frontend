@@ -1,0 +1,403 @@
+//! rustunes-api — server HTTP per inviare musica alla libreria Musica
+//! dell'iPhone tramite rustunes (Wi-Fi, dopo pairing USB iniziale).
+//!
+//! Endpoint:
+//!   GET  /api/sync/health              -> {"ok":true}
+//!   GET  /api/sync/devices             -> `rustunes --wifi device list --json`
+//!   POST /api/sync/files/{name}        -> upload file audio in MUSIC_DIR/inbox
+//!   POST /api/sync                     -> avvia `rustunes --wifi push <dir>`
+//!   GET  /api/sync/progress (WS)       -> streaming live dell'output rustunes
+//!
+//! Env:
+//!   SYNC_TOKEN      (obbligatoria) bearer token condiviso con l'app
+//!   MUSIC_DIR       (default /home/pi/music/inbox)
+//!   IPHONE_ADDR     (opzionale) IP Wi-Fi iPhone -> --wifi-address
+//!   RUSTUNES_BIN    (default /usr/local/bin/rustunes)
+//!   LISTEN_HOST     (default 0.0.0.0)
+//!   LISTEN_PORT     (default 8787)
+
+use std::path::PathBuf;
+use std::process::Stdio;
+use std::sync::Arc;
+
+use axum::{
+    Router,
+    body::Body,
+    extract::{Path, State, WebSocketUpgrade},
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Json, Response},
+    routing::{get, post},
+};
+use futures_util::{SinkExt, StreamExt};
+use serde::Serialize;
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::Command;
+use tokio::sync::{Mutex, broadcast};
+use tower_http::services::ServeDir;
+
+#[derive(Clone)]
+struct AppState {
+    token: Arc<String>,
+    music_dir: PathBuf,
+    rustunes: String,
+    iphone_addr: Option<String>,
+    run_lock: Arc<Mutex<()>>,
+    last_run: Arc<Mutex<LastRun>>,
+    progress_tx: broadcast::Sender<String>,
+}
+
+#[derive(Serialize, Clone)]
+struct LastRun {
+    status: String, // idle | running | success | failed
+    output: String,
+    rc: Option<i32>,
+    started_at: Option<String>,
+    finished_at: Option<String>,
+}
+
+impl Default for LastRun {
+    fn default() -> Self {
+        Self {
+            status: "idle".into(),
+            output: String::new(),
+            rc: None,
+            started_at: None,
+            finished_at: None,
+        }
+    }
+}
+
+fn now_rfc3339() -> String {
+    // Formato semplice senza dipendenze extra.
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    format!("{}", secs)
+}
+
+fn check_auth(state: &AppState, headers: &HeaderMap) -> bool {
+    headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v == format!("Bearer {}", state.token.as_str()))
+        .unwrap_or(false)
+}
+
+fn unauthorized() -> Response {
+    (StatusCode::UNAUTHORIZED, Json(json!({"error": "unauthorized"}))).into_response()
+}
+
+async fn health(State(s): State<AppState>) -> Json<Value> {
+    Json(json!({"ok": true}))
+}
+
+/// GET /api/sync/devices — lista i device visibili su Wi-Fi.
+async fn devices(State(s): State<AppState>, headers: HeaderMap) -> Response {
+    if !check_auth(&s, &headers) {
+        return unauthorized();
+    }
+    let mut cmd = Command::new(&s.rustunes);
+    cmd.arg("--wifi").args(["device", "list", "--json"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    if let Some(ip) = &s.iphone_addr {
+        cmd.arg("--wifi-address").arg(ip);
+    }
+    match tokio::time::timeout(std::time::Duration::from_secs(45), cmd.output()).await {
+        Ok(Ok(out)) => {
+            let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+            let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+            // Prova a parsare come JSON, altrimenti restituisce testo.
+            let parsed: Value = serde_json::from_str(stdout.trim())
+                .unwrap_or_else(|_| json!({"raw": stdout, "stderr": stderr}));
+            Json(json!({"devices": parsed, "rc": out.status.code()})).into_response()
+        }
+        Ok(Err(e)) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": format!("spawn: {e}")})),
+        )
+            .into_response(),
+        Err(_) => (
+            StatusCode::GATEWAY_TIMEOUT,
+            Json(json!({"error": "timeout device list"})),
+        )
+            .into_response(),
+    }
+}
+
+/// POST /api/sync/files/{name} — salva il body su MUSIC_DIR/inbox/<name>.
+async fn upload_file(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+    body: Body,
+) -> Response {
+    if !check_auth(&s, &headers) {
+        return unauthorized();
+    }
+    // Sanitizza il nome: niente path traversal.
+    let safe: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ' ' | '(' | ')' | '[' | ']') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if safe.is_empty() || safe == "." || safe == ".." {
+        return (StatusCode::BAD_REQUEST, Json(json!({"error": "invalid name"})))
+            .into_response();
+    }
+    let dir = s.music_dir.join("inbox");
+    if let Err(e) = tokio::fs::create_dir_all(&dir).await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": format!("mkdir: {e}")})),
+        )
+            .into_response();
+    }
+    let path = dir.join(&safe);
+    let mut file = match tokio::fs::File::create(&path).await {
+        Ok(f) => f,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error": format!("create: {e}")})),
+            )
+                .into_response()
+        }
+    };
+    let mut stream = body.into_data_stream();
+    use futures_util::TryStreamExt;
+    let mut written = 0u64;
+    loop {
+        match stream.try_next().await {
+            Ok(Some(chunk)) => {
+                if let Err(e) = file.write_all(&chunk).await {
+                    let _ = tokio::fs::remove_file(&path).await;
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({"error": format!("write: {e}")})),
+                    )
+                        .into_response();
+                }
+                written += chunk.len() as u64;
+            }
+            Ok(None) => break,
+            Err(e) => {
+                let _ = tokio::fs::remove_file(&path).await;
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"error": format!("body: {e}")})),
+                )
+                    .into_response();
+            }
+        }
+    }
+    let _ = file.flush().await;
+    Json(json!({"ok": true, "file": safe, "bytes": written})).into_response()
+}
+
+/// POST /api/sync — avvia `rustunes --wifi push <inbox>` e streamma
+/// l'output su /api/sync/progress. Ritorna subito {"started":true}.
+async fn run_sync(State(s): State<AppState>, headers: HeaderMap) -> Response {
+    if !check_auth(&s, &headers) {
+        return unauthorized();
+    }
+    let lock = s.run_lock.clone();
+    let guard = match lock.try_lock() {
+        Ok(g) => g,
+        Err(_) => {
+            return (
+                StatusCode::CONFLICT,
+                Json(json!({"error": "sync già in corso", "status": "running"})),
+            )
+                .into_response()
+        }
+    };
+
+    let dir = s.music_dir.join("inbox");
+    let mut cmd = Command::new(&s.rustunes);
+    cmd.arg("--wifi");
+    if let Some(ip) = &s.iphone_addr {
+        cmd.arg("--wifi-address").arg(ip);
+    }
+    cmd.arg("push").arg(&dir)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error": format!("spawn rustunes: {e}")})),
+            )
+                .into_response()
+        }
+    };
+
+    // Stato iniziale
+    {
+        let mut last = s.last_run.lock().await;
+        *last = LastRun {
+            status: "running".into(),
+            output: String::new(),
+            rc: None,
+            started_at: Some(now_rfc3339()),
+            finished_at: None,
+        };
+    }
+    let _ = s.progress_tx.send("__START__".to_string());
+
+    // Legge stdout+stderr riga per riga e le manda in broadcast.
+    let tx = s.progress_tx.clone();
+    let stdout = child.stdout.take().unwrap();
+    let stderr = child.stderr.take().unwrap();
+    let tx2 = tx.clone();
+    let out_task = tokio::spawn(async move {
+        let mut lines = BufReader::new(stdout).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            let _ = tx.send(format!("[out] {line}"));
+        }
+    });
+    let err_task = tokio::spawn(async move {
+        let mut lines = BufReader::new(stderr).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            let _ = tx2.send(format!("[err] {line}"));
+        }
+    });
+
+    // Aspetta la fine in un task separato: lo stato finale arriva via WS.
+    let last_run = s.last_run.clone();
+    let progress_tx = s.progress_tx.clone();
+    tokio::spawn(async move {
+        let status = child.wait().await;
+        let _ = out_task.await;
+        let _ = err_task.await;
+        let rc = status.ok().and_then(|s| s.code());
+        let ok = rc == Some(0);
+        let mut last = last_run.lock().await;
+        last.status = if ok { "success" } else { "failed" }.into();
+        last.rc = rc;
+        last.finished_at = Some(now_rfc3339());
+        let _ = progress_tx.send(if ok {
+            "__DONE__:success".to_string()
+        } else {
+            format!("__DONE__:failed:{}", rc.unwrap_or(-1))
+        });
+        drop(guard);
+    });
+
+    Json(json!({"started": true, "dir": dir})).into_response()
+}
+
+/// GET /api/sync/status — ultimo stato del run.
+async fn status(State(s): State<AppState>, headers: HeaderMap) -> Response {
+    if !check_auth(&s, &headers) {
+        return unauthorized();
+    }
+    let last = s.last_run.lock().await.clone();
+    Json(json!(last)).into_response()
+}
+
+/// GET /api/sync/progress — WebSocket: streaming output rustunes.
+async fn progress_ws(
+    ws: WebSocketUpgrade,
+    State(s): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    if !check_auth(&s, &headers) {
+        return unauthorized();
+    }
+    ws.on_upgrade(move |socket| handle_socket(socket, s))
+}
+
+async fn handle_socket(mut socket: axum::extract::ws::WebSocket, s: AppState) {
+    let mut rx = s.progress_tx.subscribe();
+    // Snapshot iniziale dello stato
+    let last = s.last_run.lock().await.clone();
+    let _ = socket
+        .send(axum::extract::ws::Message::Text(
+            json!({"type": "status", "data": last}).to_string().into(),
+        ))
+        .await;
+
+    loop {
+        match rx.recv().await {
+            Ok(line) => {
+                let msg = if line.starts_with("__DONE__:") {
+                    json!({"type": "done", "data": line.trim_start_matches("__DONE__:")})
+                } else if line == "__START__" {
+                    json!({"type": "start"})
+                } else {
+                    json!({"type": "log", "data": line})
+                };
+                if socket
+                    .send(axum::extract::ws::Message::Text(msg.to_string().into()))
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+            Err(broadcast::error::RecvError::Lagged(_)) => continue,
+            Err(_) => break,
+        }
+    }
+}
+
+#[tokio::main]
+async fn main() {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "rustunes_api=info".into()),
+        )
+        .init();
+
+    let token = std::env::var("SYNC_TOKEN").expect("SYNC_TOKEN env richiesta");
+    let music_dir = PathBuf::from(
+        std::env::var("MUSIC_DIR").unwrap_or_else(|_| "/home/pi/music/inbox".into()),
+    );
+    let rustunes =
+        std::env::var("RUSTUNES_BIN").unwrap_or_else(|_| "/usr/local/bin/rustunes".into());
+    let iphone_addr = std::env::var("IPHONE_ADDR").ok().filter(|v| !v.is_empty());
+    let host = std::env::var("LISTEN_HOST").unwrap_or_else(|_| "0.0.0.0".into());
+    let port: u16 = std::env::var("LISTEN_PORT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(8787);
+
+    let (tx, _) = broadcast::channel::<String>(256);
+    let state = AppState {
+        token: Arc::new(token),
+        music_dir,
+        rustunes,
+        iphone_addr,
+        run_lock: Arc::new(Mutex::new(())),
+        last_run: Arc::new(Mutex::new(LastRun::default())),
+        progress_tx: tx,
+    };
+
+    let app = Router::new()
+        .route("/api/sync/health", get(health))
+        .route("/api/sync/devices", get(devices))
+        .route("/api/sync/files/{name}", post(upload_file))
+        .route("/api/sync", post(run_sync))
+        .route("/api/sync/status", get(status))
+        .route("/api/sync/progress", get(progress_ws))
+        .nest_service("/music", ServeDir::new("/home/pi/music"));
+
+    let listener = tokio::net::TcpListener::bind(format!("{host}:{port}"))
+        .await
+        .expect("bind");
+    tracing::info!("rustunes-api in ascolto su {host}:{port}");
+    axum::serve(listener, app.with_state(state)).await.unwrap();
+}
