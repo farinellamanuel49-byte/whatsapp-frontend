@@ -67,9 +67,10 @@ workflows:
                 zip -qry app.ipa Payload
                 mkdir -p build/ios/ipa
                 cp app.ipa build/ios/ipa/MusicDownloader-unsigned.ipa
+                cp app.ipa build/ios/ipa/MusicDownloader-unsigned.zip
 
       - deploy-to-bitrise-io@2:
           title: Deploy IPA
           inputs:
-            - deploy_path: mobile/build/ios/ipa/MusicDownloader-unsigned.ipa
+            - deploy_path: mobile/build/ios/ipa/MusicDownloader-unsigned.zip
             - is_enable_public_page: "false"
