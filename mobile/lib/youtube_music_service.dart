@@ -162,8 +162,9 @@ class YouTubeMusicService extends ChangeNotifier {
         },
         body: '$jsBody',
         credentials: 'include',
-      }).then(r => r.text()).then(t => { window.$marker = t; })
-        .catch(e => { window.$marker = JSON.stringify({__err: String(e)}); });
+      }).then(r => r.text().then(t => {
+          window.$marker = JSON.stringify({status: r.status, body: t});
+        })).catch(e => { window.$marker = JSON.stringify({status: 0, body: JSON.stringify({__err: String(e)})}); });
       'sent';
     ''';
     try {
@@ -182,8 +183,30 @@ class YouTubeMusicService extends ChangeNotifier {
         lastError = '$label: timeout risposta webview';
         return null;
       }
-      final decoded = jsonDecode(raw);
-      if (decoded is Map<String, dynamic>) return decoded;
+      final envelope = jsonDecode(raw);
+      if (envelope is! Map<String, dynamic>) {
+        lastError = '$label: risposta non JSON';
+        return null;
+      }
+      final status = envelope['status'];
+      final bodyStr = '${envelope['body']}';
+      if (status is int && status >= 400) {
+        lastError = '$label HTTP $status';
+        return null;
+      }
+      if (bodyStr.contains('__err')) {
+        lastError = '$label: errore fetch webview';
+        return null;
+      }
+      final decoded = jsonDecode(bodyStr);
+      if (decoded is Map<String, dynamic>) {
+        final err = decoded['error'];
+        if (err is Map<String, dynamic>) {
+          lastError = '$label: ${err['message'] ?? err['code'] ?? 'errore API'}';
+          return null;
+        }
+        return decoded;
+      }
       lastError = '$label: risposta non JSON';
       return null;
     } catch (e) {
@@ -229,33 +252,43 @@ class YouTubeMusicService extends ChangeNotifier {
     return ok;
   }
 
-  /// Cerca il primo videoId nel JSON annidato della risposta search.
-  /// WEB_REMIX usa playlistItemData.videoId, ma accettiamo qualunque
-  /// videoId_/watchEndpoint presente (robustezza ai cambi di formato).
+  /// Cerca il videoId del brano nel JSON annidato della risposta search.
+  /// Priorità: playlistItemData (formato delle righe brano nei shelf di
+  /// YT Music) > watchEndpoint > videoId generico. Evita di beccare videoId
+  /// di podcast/artisti/annunci che non vanno nei "Brani piaciuti".
   String? _findFirstVideoId(dynamic node) {
+    final songRows = <String>[];
+    final watchIds = <String>[];
+    final anyIds = <String>[];
+    _collectVideoIds(node, songRows, watchIds, anyIds);
+    if (songRows.isNotEmpty) return songRows.first;
+    if (watchIds.isNotEmpty) return watchIds.first;
+    if (anyIds.isNotEmpty) return anyIds.first;
+    return null;
+  }
+
+  void _collectVideoIds(dynamic node, List<String> songRows,
+      List<String> watchIds, List<String> anyIds) {
     if (node is Map<String, dynamic>) {
-      final vid = node['videoId'];
-      if (vid is String && vid.isNotEmpty) return vid;
-      final watch = node['watchEndpoint'];
-      if (watch is Map<String, dynamic>) {
-        final wvid = watch['videoId'];
-        if (wvid is String && wvid.isNotEmpty) return wvid;
-      }
       final playlistItem = node['playlistItemData'];
       if (playlistItem is Map<String, dynamic>) {
         final pvid = playlistItem['videoId'];
-        if (pvid is String && pvid.isNotEmpty) return pvid;
+        if (pvid is String && pvid.isNotEmpty) songRows.add(pvid);
       }
+      final watch = node['watchEndpoint'];
+      if (watch is Map<String, dynamic>) {
+        final wvid = watch['videoId'];
+        if (wvid is String && wvid.isNotEmpty) watchIds.add(wvid);
+      }
+      final vid = node['videoId'];
+      if (vid is String && vid.isNotEmpty) anyIds.add(vid);
       for (final v in node.values) {
-        final found = _findFirstVideoId(v);
-        if (found != null) return found;
+        _collectVideoIds(v, songRows, watchIds, anyIds);
       }
     } else if (node is List) {
       for (final v in node) {
-        final found = _findFirstVideoId(v);
-        if (found != null) return found;
+        _collectVideoIds(v, songRows, watchIds, anyIds);
       }
     }
-    return null;
   }
 }
