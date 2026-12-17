@@ -84,7 +84,7 @@ class _DownloadsPageState extends State<DownloadsPage> {
       if (await yt.syncQuery(q)) ok++;
     }
     if (!mounted) return;
-    final err = yt.lastError.isNotEmpty && ok == 0 ? '\n${yt.lastError}' : '';
+    final err = yt.lastError.isNotEmpty ? '\n${yt.lastError}' : '';
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
