@@ -183,6 +183,9 @@ class YouTubeMusicService extends ChangeNotifier {
         headers: {
           'Content-Type': 'application/json',
           'Authorization': '$jsAuth',
+          'X-Youtube-Client-Name': '67',
+          'X-Youtube-Client-Version': '$_clientVersion',
+          'X-Goog-AuthUser': '0',
           $visitorHeader
         },
         body: '$jsBody',
