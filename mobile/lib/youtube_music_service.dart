@@ -217,7 +217,10 @@ class YouTubeMusicService extends ChangeNotifier {
 
   /// Cerca un brano nel catalogo YouTube Music e ritorna il videoId.
   Future<String?> searchSongId(String query) async {
-    if (!configured) return null;
+    if (!configured) {
+      lastError = 'Account Google non collegato (Impostazioni → YouTube Music)';
+      return null;
+    }
     final data = await _post('search', {'query': query}, label: 'Search');
     if (data == null) return null;
     final id = _findFirstVideoId(data);
@@ -235,7 +238,12 @@ class YouTubeMusicService extends ChangeNotifier {
 
   /// Flusso completo: query → videoId → like. Ritorna true se riuscito.
   Future<bool> syncQuery(String query) async {
-    if (!configured || query.trim().isEmpty) return false;
+    if (!configured || query.trim().isEmpty) {
+      if (!configured) {
+        lastError = 'Account Google non collegato (Impostazioni → YouTube Music)';
+      }
+      return false;
+    }
     final id = await searchSongId(query.trim());
     if (id == null) {
       failedCount++;
