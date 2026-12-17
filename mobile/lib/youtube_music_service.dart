@@ -59,7 +59,7 @@ class YouTubeMusicService extends ChangeNotifier {
   }
 
   /// Lettura cookie da CookieManager (inclusi gli HttpOnly).
-  /// Ritorna il primo tra __Secure-3PAPISID e SAPISID.
+  /// Preferisce SAPISID (quello atteso da SAPISIDHASH), fallback __Secure-3PAPISID.
   static Future<String> readSapisidFromCookies() async {
     try {
       final cookies = await CookieManager.instance()
@@ -70,10 +70,22 @@ class YouTubeMusicService extends ChangeNotifier {
         if (c.name == '__Secure-3PAPISID') secure3 = c.value;
         if (c.name == 'SAPISID') plain = c.value;
       }
-      return secure3 ?? plain ?? '';
+      return plain ?? secure3 ?? '';
     } catch (_) {
       return '';
     }
+  }
+
+  /// X-Goog-Visitor-Id richiesto da InnerTube: si ricava da VISITOR_INFO1_LIVE.
+  static Future<String> readVisitorId() async {
+    try {
+      final cookies = await CookieManager.instance()
+          .getCookies(url: WebUri(_origin));
+      for (final c in cookies) {
+        if (c.name == 'VISITOR_INFO1_LIVE') return c.value;
+      }
+    } catch (_) {}
+    return '';
   }
 
   /// Chiamato dalla webview nascosta quando il controller è pronto.
@@ -138,6 +150,14 @@ class YouTubeMusicService extends ChangeNotifier {
       lastError = 'Account Google non collegato';
       return null;
     }
+    // Rilegge il sapisid fresco dai cookie: i valori ruotano e il formato
+    // preferito (SAPISID) può cambiare — auto-correzione senza relogin.
+    final freshSapisid = await readSapisidFromCookies();
+    if (freshSapisid.isNotEmpty && freshSapisid != sapisid) {
+      sapisid = freshSapisid;
+      final p = await SharedPreferences.getInstance();
+      await p.setString(_kSapisid, sapisid);
+    }
     if (!await _ensurePage()) return null;
     final c = _controller!;
     final body = jsonEncode({
@@ -147,10 +167,14 @@ class YouTubeMusicService extends ChangeNotifier {
     final url =
         '$_origin/youtubei/v1/$path?alt=json&key=$_apiKey';
     final auth = _authHeader();
+    final visitorId = await readVisitorId();
     // Escape per l'interpolazione in stringa JS.
     final jsBody = body.replaceAll('\\', '\\\\').replaceAll("'", "\\'");
     final jsAuth = auth.replaceAll('\\', '\\\\').replaceAll("'", "\\'");
     final jsUrl = url.replaceAll('\\', '\\\\').replaceAll("'", "\\'");
+    final visitorHeader = visitorId.isEmpty
+        ? ''
+        : "'X-Goog-Visitor-Id': '$visitorId',";
     const marker = '__ytmRes__';
     final source = '''
       window.$marker = null;
@@ -159,6 +183,7 @@ class YouTubeMusicService extends ChangeNotifier {
         headers: {
           'Content-Type': 'application/json',
           'Authorization': '$jsAuth',
+          $visitorHeader
         },
         body: '$jsBody',
         credentials: 'include',
