@@ -18,6 +18,20 @@ import 'widgets/player_bar.dart';
 import 'widgets/ytmusic_webview.dart';
 import 'youtube_music_service.dart';
 
+/// Messenger globale: permette di mostrare SnackBar da callback senza
+/// BuildContext (es. auto-sync a fine download).
+final scaffoldMessengerKey = GlobalKey<ScaffoldMessengerState>();
+
+void showAppSnack(String text, {bool isError = false}) {
+  scaffoldMessengerKey.currentState?.showSnackBar(
+    SnackBar(
+      content: Text(text),
+      duration: const Duration(seconds: 8),
+      backgroundColor: isError ? Colors.red.shade900 : null,
+    ),
+  );
+}
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final settings = Settings();
@@ -51,7 +65,19 @@ Future<void> main() async {
         // La sync non deve mai bloccare il flusso principale.
       }
     } else if (ytMusic.supported && ytMusic.configured) {
-      await ytMusic.syncQuery(item.syncTerm);
+      final ok = await ytMusic.syncQuery(item.syncTerm);
+      final err = ytMusic.lastError;
+      showAppSnack(
+        ok
+            ? 'YouTube Music: "${item.syncTerm}" aggiunto ai Mi piace'
+            : 'YouTube Music: sync fallita — ${err.isEmpty ? 'errore sconosciuto' : err}',
+        isError: !ok,
+      );
+    } else if (ytMusic.supported && !ytMusic.configured) {
+      showAppSnack(
+        'YouTube Music: account Google non collegato (Impostazioni)',
+        isError: true,
+      );
     }
   };
 
@@ -84,6 +110,7 @@ class MusicDownloaderApp extends StatelessWidget {
     final isIOS = Platform.isIOS;
     return MaterialApp(
       title: 'Downloader Musicale',
+      scaffoldMessengerKey: scaffoldMessengerKey,
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         brightness: Brightness.dark,
