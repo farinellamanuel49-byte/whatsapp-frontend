@@ -26,6 +26,7 @@ class _SettingsDialogState extends State<_SettingsDialog> {
   late final TextEditingController _baseUrl;
   late final TextEditingController _syncUrl;
   late final TextEditingController _syncToken;
+  late final TextEditingController _sapisid;
   late bool _syncAuto;
 
   @override
@@ -35,6 +36,7 @@ class _SettingsDialogState extends State<_SettingsDialog> {
     _baseUrl = TextEditingController(text: s.baseUrl);
     _syncUrl = TextEditingController(text: s.syncServerUrl);
     _syncToken = TextEditingController(text: s.syncToken);
+    _sapisid = TextEditingController();
     _syncAuto = s.syncAutoUpload;
   }
 
@@ -43,6 +45,7 @@ class _SettingsDialogState extends State<_SettingsDialog> {
     _baseUrl.dispose();
     _syncUrl.dispose();
     _syncToken.dispose();
+    _sapisid.dispose();
     super.dispose();
   }
 
@@ -124,13 +127,50 @@ class _SettingsDialogState extends State<_SettingsDialog> {
                       icon: const Icon(Icons.login, size: 18),
                       label: const Text('Collega account Google'),
                     ),
+                    const SizedBox(height: 12),
+                    const Divider(),
                     const SizedBox(height: 4),
                     const Text(
-                      'Si apre una pagina di login Google nell\'app: '
-                      'accedi una volta sola. I brani scaricati verranno '
-                      'aggiunti ai "Mi piace" di YouTube Music.',
-                      style:
-                          TextStyle(fontSize: 11, color: Colors.white54),
+                      'Oppure incolla il cookie SAPISID (per stream/search):',
+                      style: TextStyle(fontSize: 11, color: Colors.white54),
+                    ),
+                    const SizedBox(height: 4),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: _sapisid,
+                            obscureText: true,
+                            decoration: const InputDecoration(
+                              isDense: true,
+                              hintText: 'SAPISID=...',
+                              border: OutlineInputBorder(),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        FilledButton.tonal(
+                          onPressed: () async {
+                            final v = _sapisid.text.trim();
+                            if (v.isEmpty) return;
+                            // Accetta sia "SAPISID=xxx" sia il valore puro.
+                            final value =
+                                v.contains('=') ? v.split('=').sublist(1).join('=') : v;
+                            await yt.saveSession(value);
+                            if (context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(content: Text('Cookie salvato')),
+                              );
+                            }
+                          },
+                          child: const Text('Usa'),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    const Text(
+                      'Chrome → music.youtube.com → F12 → Application → Cookies → copia SAPISID. Vale per stream e ricerca (non per i like).',
+                      style: TextStyle(fontSize: 10, color: Colors.white38),
                     ),
                   ],
                 );

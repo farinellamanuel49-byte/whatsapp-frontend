@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
+import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -65,6 +66,12 @@ class YouTubeMusicService extends ChangeNotifier {
   InAppWebViewController? _controller;
   bool _pageReady = false;
   Completer<void>? _pageCompleter;
+
+  final Dio _dio = Dio(BaseOptions(
+    connectTimeout: const Duration(seconds: 15),
+    receiveTimeout: const Duration(seconds: 30),
+  ));
+  String _visitorId = '';
 
   bool get configured => sapisid.trim().isNotEmpty;
   bool get supported => !kIsWeb;
@@ -174,8 +181,9 @@ class YouTubeMusicService extends ChangeNotifier {
         'user': <String, dynamic>{},
       };
 
-  /// POST InnerTube eseguito dentro la webview: i cookie di sessione
-  /// vengono allegati automaticamente dal browser context.
+  /// POST InnerTube. Prima prova HTTP diretto (funziona per tutte le
+  /// letture con il solo SAPISID); se fallisce riprova dentro la webview
+  /// (necessaria per le scritture che richiedono i cookie PSIDTS).
   Future<Map<String, dynamic>?> _post(
       String path, Map<String, dynamic> extra,
       {String label = 'API'}) async {
@@ -183,14 +191,97 @@ class YouTubeMusicService extends ChangeNotifier {
       lastError = 'Account Google non collegato';
       return null;
     }
-    // Rilegge il sapisid fresco dai cookie: i valori ruotano e il formato
-    // preferito (SAPISID) può cambiare — auto-correzione senza relogin.
+    // Rilegge il sapisid fresco dai cookie se la webview è loggata.
     final freshSapisid = await readSapisidFromCookies();
     if (freshSapisid.isNotEmpty && freshSapisid != sapisid) {
       sapisid = freshSapisid;
       final p = await SharedPreferences.getInstance();
       await p.setString(_kSapisid, sapisid);
     }
+    final direct = await _postDirect(path, extra, label: label);
+    if (direct != null) return direct;
+    return _postWebview(path, extra, label: label);
+  }
+
+  /// POST InnerTube via HTTP diretto: SAPISIDHASH + cookie SAPISID.
+  /// Funziona per search/browse/player (letture); le scritture
+  /// (like/playlist) di solito richiedono i cookie PSIDTS → webview.
+  Future<Map<String, dynamic>?> _postDirect(
+      String path, Map<String, dynamic> extra,
+      {String label = 'API'}) async {
+    try {
+      await _ensureVisitorId();
+      final body = jsonEncode({'context': _context(), ...extra});
+      final resp = await _dio.post<String>(
+        '$_origin/youtubei/v1/$path',
+        queryParameters: {'alt': 'json', 'key': _apiKey},
+        data: body,
+        options: Options(
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': _authHeader(),
+            'X-Youtube-Client-Name': '67',
+            'X-Youtube-Client-Version': _clientVersion,
+            'X-Goog-AuthUser': '0',
+            if (_visitorId.isNotEmpty) 'X-Goog-Visitor-Id': _visitorId,
+            'Cookie': 'SAPISID=$sapisid; __Secure-3PAPISID=$sapisid',
+            'Origin': _origin,
+            'Referer': '$_origin/',
+          },
+        ),
+      );
+      final text = resp.data ?? '';
+      if (resp.statusCode != null && resp.statusCode! >= 400) {
+        lastError = '$label HTTP ${resp.statusCode}';
+        return null;
+      }
+      final decoded = jsonDecode(text);
+      if (decoded is Map<String, dynamic>) {
+        final err = decoded['error'];
+        if (err is Map<String, dynamic>) {
+          lastError = '$label: ${err['message'] ?? err['code'] ?? 'errore API'}';
+          return null;
+        }
+        return decoded;
+      }
+      lastError = '$label: risposta non JSON';
+      return null;
+    } catch (e) {
+      lastError = '$label: $e';
+      return null;
+    }
+  }
+
+  /// X-Goog-Visitor-Id: lo ottiene una tantum da music.youtube.com
+  /// (cookie VISITOR_INFO1_LIVE) e lo riusa per tutte le chiamate.
+  Future<void> _ensureVisitorId() async {
+    if (_visitorId.isNotEmpty) return;
+    try {
+      final resp = await _dio.get<String>(
+        _origin,
+        options: Options(
+          headers: {'Cookie': 'SAPISID=$sapisid'},
+          followRedirects: true,
+        ),
+      );
+      final cookies = resp.headers['set-cookie'];
+      if (cookies != null) {
+        for (final c in cookies) {
+          if (c.startsWith('VISITOR_INFO1_LIVE=')) {
+            final value = c.split(';').first.split('=').sublist(1).join('=');
+            if (value.isNotEmpty) _visitorId = value;
+            break;
+          }
+        }
+      }
+    } catch (_) {}
+  }
+
+  /// POST InnerTube eseguito dentro la webview: i cookie di sessione
+  /// vengono allegati automaticamente dal browser context.
+  Future<Map<String, dynamic>?> _postWebview(
+      String path, Map<String, dynamic> extra,
+      {String label = 'API'}) async {
     if (!await _ensurePage()) return null;
     final c = _controller!;
     final body = jsonEncode({
