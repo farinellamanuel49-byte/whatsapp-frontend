@@ -550,25 +550,10 @@ class YouTubeMusicService extends ChangeNotifier {
         tiles.add(tile);
         // non ritornare: il tile può contenere anche tracci
       }
-      // Brano: musicResponsiveListItemRenderer / playlistItemData + title
-      final playlistItem = node['playlistItemData'];
-      if (playlistItem is Map<String, dynamic>) {
-        final vid = playlistItem['videoId'];
-        if (vid is String &&
-            vid.isNotEmpty &&
-            seen.add('t$vid') &&
-            node['title'] is Map<String, dynamic>) {
-          final title = _runsText(node['title']);
-          if (title.isNotEmpty) {
-            tracks.add(YtTrack(
-              videoId: vid,
-              title: title,
-              artist: _artistText(node),
-              duration: _durationText(node),
-              thumb: _thumbUrl(node),
-            ));
-          }
-        }
+      // Brano: musicResponsiveListItemRenderer e simili
+      final track = _extractTrack(node);
+      if (track != null && seen.add('t${track.videoId}')) {
+        tracks.add(track);
       }
       for (final v in node.values) {
         _extractItems(v, tracks, tiles, seen);
@@ -580,14 +565,13 @@ class YouTubeMusicService extends ChangeNotifier {
     }
   }
 
-  /// Estrae l'URL thumbnail: node['thumbnail']['thumbnails'][] →
-  /// sceglie la taglia ~300-500px (nitida ma leggera).
+  /// Estrae l'URL thumbnail cercando 'thumbnails' dentro node['thumbnail']
+  /// (gestisce sia thumbnail.thumbnails sia thumbnail.musicThumbnailRenderer.thumbnail.thumbnails).
+  /// Sceglie la taglia ~400px.
   String _thumbUrl(dynamic node) {
     if (node is! Map<String, dynamic>) return '';
-    final thumb = node['thumbnail'];
-    if (thumb is! Map<String, dynamic>) return '';
-    final thumbs = thumb['thumbnails'];
-    if (thumbs is! List || thumbs.isEmpty) return '';
+    final thumbs = _findThumbnails(node['thumbnail']);
+    if (thumbs == null || thumbs.isEmpty) return '';
     Map<String, dynamic>? best;
     var bestDiff = 1 << 30;
     for (final t in thumbs) {
@@ -602,6 +586,60 @@ class YouTubeMusicService extends ChangeNotifier {
       }
     }
     return best == null ? '' : '${best['url']}';
+  }
+
+  List<dynamic>? _findThumbnails(dynamic node, [int depth = 0]) {
+    if (node is! Map<String, dynamic> || depth > 4) return null;
+    final thumbs = node['thumbnails'];
+    if (thumbs is List) return thumbs;
+    for (final v in node.values) {
+      final found = _findThumbnails(v, depth + 1);
+      if (found != null) return found;
+    }
+    return null;
+  }
+
+  /// Testo di una colonna flexColumns/fixedColumns: cols[i].<renderer>.text.runs
+  String _columnText(Map<String, dynamic> node, String key, int index) {
+    final cols = node[key];
+    if (cols is! List || index >= cols.length) return '';
+    final col = cols[index];
+    if (col is! Map<String, dynamic> || col.isEmpty) return '';
+    final inner = col.values.first;
+    if (inner is! Map<String, dynamic>) return '';
+    return _runsText(inner['text']);
+  }
+
+  /// Costruisce una YtTrack da un musicResponsiveListItemRenderer o simile.
+  /// Formati supportati: vecchio (title/subtitle/lengthText) e nuovo
+  /// WEB_REMIX (flexColumns = titolo/artista, fixedColumns = durata).
+  YtTrack? _extractTrack(Map<String, dynamic> node) {
+    String? vid;
+    final pi = node['playlistItemData'];
+    if (pi is Map<String, dynamic> && pi['videoId'] is String) {
+      vid = pi['videoId'] as String;
+    }
+    if (vid == null || vid.isEmpty) {
+      final w = node['watchEndpoint'];
+      if (w is Map<String, dynamic> && w['videoId'] is String) {
+        vid = w['videoId'] as String;
+      }
+    }
+    if (vid == null || vid.isEmpty) return null;
+    var title = _runsText(node['title']);
+    if (title.isEmpty) title = _columnText(node, 'flexColumns', 0);
+    if (title.isEmpty) return null;
+    var artist = _artistText(node);
+    if (artist.isEmpty) artist = _columnText(node, 'flexColumns', 1);
+    var duration = _durationText(node);
+    if (duration.isEmpty) duration = _columnText(node, 'fixedColumns', 0);
+    return YtTrack(
+      videoId: vid,
+      title: title,
+      artist: artist,
+      duration: duration,
+      thumb: _thumbUrl(node),
+    );
   }
 
   /// Tile da musicTwoRowItemRenderer e simili.
@@ -727,42 +765,9 @@ class YouTubeMusicService extends ChangeNotifier {
 
   void _walkSearch(dynamic node, List<YtTrack> out, Set<String> seen) {
     if (node is Map<String, dynamic>) {
-      final playlistItem = node['playlistItemData'];
-      if (playlistItem is Map<String, dynamic>) {
-        final vid = playlistItem['videoId'];
-        if (vid is String &&
-            vid.isNotEmpty &&
-            seen.add(vid) &&
-            node['title'] is Map<String, dynamic>) {
-          final title = _runsText(node['title']);
-          if (title.isNotEmpty) {
-            out.add(YtTrack(
-              videoId: vid,
-              title: title,
-              artist: _artistText(node),
-              duration: _durationText(node),
-            ));
-          }
-        }
-      }
-      // musicCardShelfRenderer / tile renderers con videoId diretto
-      final watch = node['watchEndpoint'];
-      if (watch is Map<String, dynamic> &&
-          watch['videoId'] is String &&
-          node['title'] is Map<String, dynamic>) {
-        final vid = watch['videoId'] as String;
-        if (vid.isNotEmpty && seen.add(vid)) {
-          final title = _runsText(node['title']);
-          if (title.isNotEmpty) {
-            out.add(YtTrack(
-              videoId: vid,
-              title: title,
-              artist: _artistText(node),
-              duration: _durationText(node),
-              thumb: _thumbUrl(node),
-            ));
-          }
-        }
+      final track = _extractTrack(node);
+      if (track != null && seen.add('t${track.videoId}')) {
+        out.add(track);
       }
       for (final v in node.values) {
         _walkSearch(v, out, seen);
