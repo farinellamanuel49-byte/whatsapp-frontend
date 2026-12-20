@@ -13,6 +13,7 @@ import 'screens/downloads_page.dart';
 import 'screens/lora_page.dart';
 import 'screens/playlists_page.dart';
 import 'screens/search_page.dart';
+import 'screens/stream_home_page.dart';
 import 'sync_service.dart';
 import 'widgets/player_bar.dart';
 import 'widgets/ytmusic_webview.dart';
@@ -140,7 +141,9 @@ class _HomeShellState extends State<_HomeShell> {
 
   @override
   Widget build(BuildContext context) {
+    final ytSupported = context.read<YouTubeMusicService>().supported;
     final pages = <Widget>[
+      if (ytSupported) const StreamHomePage(),
       const SearchPage(),
       const DownloadsPage(),
       const PlaylistsPage(),
@@ -170,6 +173,11 @@ class _HomeShellState extends State<_HomeShell> {
         selectedIndex: _tab,
         onDestinationSelected: (i) => setState(() => _tab = i),
         destinations: [
+          if (ytSupported)
+            const NavigationDestination(
+              icon: Icon(Icons.home_outlined),
+              label: 'Home',
+            ),
           const NavigationDestination(
             icon: Icon(Icons.search),
             label: 'Cerca',

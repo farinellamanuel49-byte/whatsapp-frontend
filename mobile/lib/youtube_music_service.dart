@@ -30,6 +30,25 @@ class YtTrack {
   final String duration;
 }
 
+/// Tile navigabile: playlist, artista, mood, genere.
+class YtTile {
+  YtTile({required this.title, this.subtitle = '', this.browseId, this.playlistId});
+  final String title;
+  final String subtitle;
+  final String? browseId;
+  final String? playlistId;
+
+  bool get isPlaylist => playlistId != null;
+}
+
+/// Sezione della home YT Music: titolo + brani + tile.
+class YtSection {
+  YtSection({required this.title, this.tracks = const [], this.tiles = const []});
+  final String title;
+  final List<YtTrack> tracks;
+  final List<YtTile> tiles;
+}
+
 class YouTubeMusicService extends ChangeNotifier {
   YouTubeMusicService();
 
@@ -333,6 +352,169 @@ class YouTubeMusicService extends ChangeNotifier {
       return null;
     }
     return best;
+  }
+
+  // ---------- Browse: home, classifiche, playlist, generi ----------
+
+  /// Home di YouTube Music: sezioni con classifiche, mood, nuovi brani.
+  Future<List<YtSection>> home() => _browseSections('FEmusic_home');
+
+  /// Classifiche Top 100.
+  Future<List<YtSection>> charts() => _browseSections('FEmusic_charts');
+
+  /// Brani "Mi piace" (Liked Music).
+  Future<List<YtSection>> likedSongs() => _browseSections('VLLM');
+
+  /// I nuovi rilasci.
+  Future<List<YtSection>> newReleases() => _browseSections('FEmusic_new_releases');
+
+  /// Generi e mood.
+  Future<List<YtSection>> moodsAndGenres() =>
+      _browseSections('FEmusic_moods_and_genres');
+
+  /// Una playlist o pagina specifica (browseId o playlistId).
+  Future<List<YtSection>> browsePage(String browseId) =>
+      _browseSections(browseId);
+
+  Future<List<YtSection>> _browseSections(String browseId) async {
+    if (!configured) {
+      lastError = 'Account Google non collegato';
+      return const [];
+    }
+    final data = await _post('browse', {'browseId': browseId}, label: 'Browse');
+    if (data == null) return const [];
+    return _parseSections(data);
+  }
+
+  /// Estrae le sezioni da una risposta browse: ogni sectionListRenderer
+  /// content diventa una YtSection con header + contenuto.
+  List<YtSection> _parseSections(Map<String, dynamic> data) {
+    final sections = <YtSection>[];
+    _walkSections(data, sections);
+    return sections;
+  }
+
+  void _walkSections(dynamic node, List<YtSection> out) {
+    if (node is Map<String, dynamic>) {
+      // sectionListRenderer.contents[] → ognuno è una sezione
+      final contents = node['contents'];
+      if (node.containsKey('header') || contents is List) {
+        final header = _sectionTitle(node);
+        if (header.isNotEmpty || contents is List) {
+          final tracks = <YtTrack>[];
+          final tiles = <YtTile>[];
+          final seen = <String>{};
+          if (contents is List) {
+            for (final c in contents) {
+              _extractItems(c, tracks, tiles, seen);
+            }
+          } else {
+            _extractItems(node, tracks, tiles, seen);
+          }
+          if (tracks.isNotEmpty || tiles.isNotEmpty) {
+            out.add(YtSection(title: header, tracks: tracks, tiles: tiles));
+          }
+        }
+      }
+      for (final v in node.values) {
+        _walkSections(v, out);
+      }
+    } else if (node is List) {
+      for (final v in node) {
+        _walkSections(v, out);
+      }
+    }
+  }
+
+  String _sectionTitle(Map<String, dynamic> node) {
+    final header = node['header'];
+    if (header is Map<String, dynamic>) {
+      // musicCarouselShelfBasicHeaderRenderer / musicDetailHeaderRenderer
+      for (final key in ['title', 'headerTitle']) {
+        final t = _runsText(header[key]);
+        if (t.isNotEmpty) return t;
+      }
+      final title = header['title'];
+      if (title is Map<String, dynamic>) {
+        final t = _runsText(title);
+        if (t.isNotEmpty) return t;
+      }
+    }
+    return '';
+  }
+
+  /// Estrae brani e tile da un nodo (griglia, carousel, shelf…).
+  void _extractItems(dynamic node, List<YtTrack> tracks, List<YtTile> tiles,
+      Set<String> seen) {
+    if (node is Map<String, dynamic>) {
+      // Tile: musicTwoRowItemRenderer, musicNavigationButtonRenderer
+      final tile = _parseTile(node);
+      if (tile != null) {
+        tiles.add(tile);
+        // non ritornare: il tile può contenere anche tracci
+      }
+      // Brano: musicResponsiveListItemRenderer / playlistItemData + title
+      final playlistItem = node['playlistItemData'];
+      if (playlistItem is Map<String, dynamic>) {
+        final vid = playlistItem['videoId'];
+        if (vid is String &&
+            vid.isNotEmpty &&
+            seen.add('t$vid') &&
+            node['title'] is Map<String, dynamic>) {
+          final title = _runsText(node['title']);
+          if (title.isNotEmpty) {
+            tracks.add(YtTrack(
+              videoId: vid,
+              title: title,
+              artist: _artistText(node),
+              duration: _durationText(node),
+            ));
+          }
+        }
+      }
+      for (final v in node.values) {
+        _extractItems(v, tracks, tiles, seen);
+      }
+    } else if (node is List) {
+      for (final v in node) {
+        _extractItems(v, tracks, tiles, seen);
+      }
+    }
+  }
+
+  /// Tile da musicTwoRowItemRenderer e simili.
+  YtTile? _parseTile(Map<String, dynamic> node) {
+    final title = _runsText(node['title']);
+    if (title.isEmpty) return null;
+    String? browseId;
+    String? playlistId;
+    String subtitle = '';
+    // navigationEndpoint.browseEndpoint.browseId | watchPlaylistEndpoint.playlistId
+    final nav = node['navigationEndpoint'];
+    if (nav is Map<String, dynamic>) {
+      final be = nav['browseEndpoint'];
+      if (be is Map<String, dynamic> && be['browseId'] is String) {
+        browseId = be['browseId'] as String;
+      }
+      final wpe = nav['watchPlaylistEndpoint'];
+      if (wpe is Map<String, dynamic> && wpe['playlistId'] is String) {
+        playlistId = wpe['playlistId'] as String;
+      }
+      final we = nav['watchEndpoint'];
+      if (we is Map<String, dynamic> && we['videoId'] is String) {
+        // tile che punta a un video → lo trattiamo come tile senza azione
+        browseId = null;
+      }
+    }
+    // thumbnailOverlay oraPlaying o subtitle
+    subtitle = _runsText(node['subtitle']);
+    if (subtitle.isEmpty) subtitle = _runsText(node['secondSubtitle']);
+    if (browseId == null && playlistId == null) {
+      // tile senza navigazione (es. testo) — skip
+      return null;
+    }
+    return YtTile(
+        title: title, subtitle: subtitle, browseId: browseId, playlistId: playlistId);
   }
 
   /// Aggiunge un videoId ai "Brani piaciuti" (Liked Music) di YT Music.
