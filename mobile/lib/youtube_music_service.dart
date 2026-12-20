@@ -24,20 +24,23 @@ class YtTrack {
     required this.title,
     this.artist = '',
     this.duration = '',
+    this.thumb = '',
   });
   final String videoId;
   final String title;
   final String artist;
   final String duration;
+  final String thumb;
 }
 
 /// Tile navigabile: playlist, artista, mood, genere.
 class YtTile {
-  YtTile({required this.title, this.subtitle = '', this.browseId, this.playlistId});
+  YtTile({required this.title, this.subtitle = '', this.browseId, this.playlistId, this.thumb = ''});
   final String title;
   final String subtitle;
   final String? browseId;
   final String? playlistId;
+  final String thumb;
 
   bool get isPlaylist => playlistId != null;
 }
@@ -559,6 +562,7 @@ class YouTubeMusicService extends ChangeNotifier {
               title: title,
               artist: _artistText(node),
               duration: _durationText(node),
+              thumb: _thumbUrl(node),
             ));
           }
         }
@@ -571,6 +575,30 @@ class YouTubeMusicService extends ChangeNotifier {
         _extractItems(v, tracks, tiles, seen);
       }
     }
+  }
+
+  /// Estrae l'URL thumbnail: node['thumbnail']['thumbnails'][] →
+  /// sceglie la taglia ~300-500px (nitida ma leggera).
+  String _thumbUrl(dynamic node) {
+    if (node is! Map<String, dynamic>) return '';
+    final thumb = node['thumbnail'];
+    if (thumb is! Map<String, dynamic>) return '';
+    final thumbs = thumb['thumbnails'];
+    if (thumbs is! List || thumbs.isEmpty) return '';
+    Map<String, dynamic>? best;
+    var bestDiff = 1 << 30;
+    for (final t in thumbs) {
+      if (t is! Map<String, dynamic>) continue;
+      final w = t['width'] is int ? t['width'] as int : 0;
+      final url = '${t['url'] ?? ''}';
+      if (url.isEmpty) continue;
+      final diff = (w - 400).abs();
+      if (diff < bestDiff) {
+        bestDiff = diff;
+        best = t;
+      }
+    }
+    return best == null ? '' : '${best['url']}';
   }
 
   /// Tile da musicTwoRowItemRenderer e simili.
@@ -605,7 +633,11 @@ class YouTubeMusicService extends ChangeNotifier {
       return null;
     }
     return YtTile(
-        title: title, subtitle: subtitle, browseId: browseId, playlistId: playlistId);
+        title: title,
+        subtitle: subtitle,
+        browseId: browseId,
+        playlistId: playlistId,
+        thumb: _thumbUrl(node));
   }
 
   /// Aggiunge un videoId ai "Brani piaciuti" (Liked Music) di YT Music.
@@ -724,6 +756,7 @@ class YouTubeMusicService extends ChangeNotifier {
               title: title,
               artist: _artistText(node),
               duration: _durationText(node),
+              thumb: _thumbUrl(node),
             ));
           }
         }

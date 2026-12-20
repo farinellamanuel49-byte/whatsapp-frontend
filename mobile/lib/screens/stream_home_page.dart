@@ -161,28 +161,34 @@ class _SectionView extends StatelessWidget {
             ),
           ),
         if (section.tiles.isNotEmpty)
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: section.tiles
-                .map((t) => ActionChip(
-                      label: Text(t.title,
-                          style: const TextStyle(fontSize: 12)),
-                      onPressed: () => onTile(t),
-                    ))
-                .toList(),
+          SizedBox(
+            height: 190,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: section.tiles.length,
+              separatorBuilder: (_, __) => const SizedBox(width: 10),
+              itemBuilder: (context, i) {
+                final t = section.tiles[i];
+                return _TileCard(tile: t, onTap: () => onTile(t));
+              },
+            ),
           ),
         if (section.tracks.isNotEmpty)
           ...section.tracks.take(15).map((t) => ListTile(
                 dense: true,
                 contentPadding: EdgeInsets.zero,
-                leading: playingId == t.videoId
-                    ? const SizedBox(
-                        width: 20,
-                        height: 20,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.music_note, size: 20),
+                leading: ClipRRect(
+                  borderRadius: BorderRadius.circular(6),
+                  child: SizedBox(
+                    width: 44,
+                    height: 44,
+                    child: t.thumb.isNotEmpty
+                        ? Image.network(t.thumb,
+                            fit: BoxFit.cover,
+                            errorBuilder: (_, __, ___) => _thumbPlaceholder())
+                        : _thumbPlaceholder(),
+                  ),
+                ),
                 title: Text(t.title,
                     maxLines: 1, overflow: TextOverflow.ellipsis),
                 subtitle: Text(
@@ -194,6 +200,59 @@ class _SectionView extends StatelessWidget {
               )),
         const SizedBox(height: 8),
       ],
+    );
+  }
+}
+
+Widget _thumbPlaceholder() => Container(
+      color: const Color(0xFF1E2A2E),
+      child: const Icon(Icons.music_note, color: Colors.white24, size: 20),
+    );
+
+/// Card stile YouTube Music: copertina quadrata + titolo + sottotitolo.
+class _TileCard extends StatelessWidget {
+  const _TileCard({required this.tile, required this.onTap});
+  final YtTile tile;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: 150,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: onTap,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            ClipRRect(
+              borderRadius: BorderRadius.circular(12),
+              child: AspectRatio(
+                aspectRatio: 1,
+                child: tile.thumb.isNotEmpty
+                    ? Image.network(tile.thumb,
+                        fit: BoxFit.cover,
+                        errorBuilder: (_, __, ___) => _thumbPlaceholder())
+                    : _thumbPlaceholder(),
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              tile.title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+            ),
+            if (tile.subtitle.isNotEmpty)
+              Text(
+                tile.subtitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 11, color: Colors.white54),
+              ),
+          ],
+        ),
+      ),
     );
   }
 }

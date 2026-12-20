@@ -213,13 +213,27 @@ class _SearchPageState extends State<SearchPage> {
                   margin: const EdgeInsets.symmetric(vertical: 4),
                   child: ListTile(
                     dense: true,
-                    leading: _streamPlayingId == t.videoId
-                        ? const SizedBox(
-                            width: 20,
-                            height: 20,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.music_note, size: 20),
+                    leading: ClipRRect(
+                      borderRadius: BorderRadius.circular(6),
+                      child: SizedBox(
+                        width: 44,
+                        height: 44,
+                        child: _streamPlayingId == t.videoId
+                            ? const Center(
+                                child: SizedBox(
+                                  width: 20,
+                                  height: 20,
+                                  child: CircularProgressIndicator(strokeWidth: 2),
+                                ),
+                              )
+                            : t.thumb.isNotEmpty
+                                ? Image.network(t.thumb,
+                                    fit: BoxFit.cover,
+                                    errorBuilder: (_, __, ___) =>
+                                        const Icon(Icons.music_note, size: 20))
+                                : const Icon(Icons.music_note, size: 20),
+                      ),
+                    ),
                     title: Text(t.title,
                         maxLines: 1, overflow: TextOverflow.ellipsis),
                     subtitle: Text(
