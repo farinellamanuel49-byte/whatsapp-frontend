@@ -201,9 +201,12 @@ class YouTubeMusicService extends ChangeNotifier {
       final p = await SharedPreferences.getInstance();
       await p.setString(_kSapisid, sapisid);
     }
+    lastError = '';
     final direct = await _postDirect(path, extra, label: label);
     if (direct != null) return direct;
-    return _postWebview(path, extra, label: label);
+    final web = await _postWebview(path, extra, label: label);
+    if (web != null) lastError = '';
+    return web;
   }
 
   /// POST InnerTube via HTTP diretto: SAPISIDHASH + cookie SAPISID.
