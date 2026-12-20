@@ -3,7 +3,9 @@ import 'package:provider/provider.dart';
 
 import '../api_client.dart';
 import '../download_manager.dart';
+import '../player_service.dart';
 import '../screens/settings_dialog.dart';
+import '../youtube_music_service.dart';
 
 /// Scheda "Cerca": ricerca per titolo o link diretto, poi avvia il download.
 class SearchPage extends StatefulWidget {
@@ -16,12 +18,16 @@ class SearchPage extends StatefulWidget {
 class _SearchPageState extends State<SearchPage> {
   final _controller = TextEditingController();
   bool _urlMode = false;
+  bool _streamMode = false;
   bool _audio = true;
   int _quality = 720;
   bool _busy = false;
   bool? _apiOnline;
   String? _message;
   bool _messageError = false;
+  List<YtTrack> _streamResults = const [];
+  bool _streamSearching = false;
+  String? _streamPlayingId;
 
   @override
   void initState() {
@@ -40,6 +46,48 @@ class _SearchPageState extends State<SearchPage> {
     api.syncBaseUrl();
     final ok = await api.health();
     if (mounted) setState(() => _apiOnline = ok);
+  }
+
+  Future<void> _searchStream() async {
+    final yt = context.read<YouTubeMusicService>();
+    final q = _controller.text.trim();
+    if (q.isEmpty || _streamSearching) return;
+    setState(() {
+      _streamSearching = true;
+      _streamResults = const [];
+      _message = null;
+    });
+    final results = await yt.searchTracks(q);
+    if (!mounted) return;
+    setState(() {
+      _streamSearching = false;
+      _streamResults = results;
+      if (results.isEmpty) {
+        _message = yt.lastError.isNotEmpty
+            ? yt.lastError
+            : 'Nessun brano trovato';
+        _messageError = true;
+      }
+    });
+  }
+
+  Future<void> _playStream(YtTrack track) async {
+    final yt = context.read<YouTubeMusicService>();
+    final player = context.read<PlayerService>();
+    setState(() => _streamPlayingId = track.videoId);
+    final url = await yt.streamUrl(track.videoId);
+    if (!mounted) return;
+    setState(() => _streamPlayingId = null);
+    if (url == null) {
+      setState(() {
+        _message = yt.lastError.isNotEmpty
+            ? yt.lastError
+            : 'Stream non disponibile';
+        _messageError = true;
+      });
+      return;
+    }
+    await player.playStream(track.videoId, '${track.title} — ${track.artist}', url);
   }
 
   Future<void> _download() async {
@@ -101,15 +149,31 @@ class _SearchPageState extends State<SearchPage> {
             children: [
               _ModeChip(
                 label: 'Ricerca',
-                selected: !_urlMode,
-                onTap: () => setState(() => _urlMode = false),
+                selected: !_urlMode && !_streamMode,
+                onTap: () => setState(() {
+                  _urlMode = false;
+                  _streamMode = false;
+                }),
               ),
               const SizedBox(width: 8),
               _ModeChip(
                 label: 'Link diretto',
                 selected: _urlMode,
-                onTap: () => setState(() => _urlMode = true),
+                onTap: () => setState(() {
+                  _urlMode = true;
+                  _streamMode = false;
+                }),
               ),
+              if (context.watch<YouTubeMusicService>().supported)
+                _ModeChip(
+                  label: 'Stream YT Music',
+                  selected: _streamMode,
+                  onTap: () => setState(() {
+                    _streamMode = true;
+                    _urlMode = false;
+                    _streamResults = const [];
+                  }),
+                ),
               const Spacer(),
               _HealthPill(
                 online: _apiOnline,
@@ -128,9 +192,58 @@ class _SearchPageState extends State<SearchPage> {
               border: const OutlineInputBorder(),
               prefixIcon: const Icon(Icons.search),
             ),
-            onSubmitted: (_) => _download(),
+            onSubmitted: (_) =>
+                _streamMode ? _searchStream() : _download(),
           ),
           const SizedBox(height: 16),
+          if (_streamMode) ...[
+            FilledButton.icon(
+              onPressed: _streamSearching ? null : _searchStream,
+              icon: _streamSearching
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.play_arrow),
+              label: const Text('Cerca su YouTube Music'),
+            ),
+            const SizedBox(height: 8),
+            ..._streamResults.map((t) => Card(
+                  margin: const EdgeInsets.symmetric(vertical: 4),
+                  child: ListTile(
+                    dense: true,
+                    leading: _streamPlayingId == t.videoId
+                        ? const SizedBox(
+                            width: 20,
+                            height: 20,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.music_note, size: 20),
+                    title: Text(t.title,
+                        maxLines: 1, overflow: TextOverflow.ellipsis),
+                    subtitle: Text(
+                      '${t.artist}${t.duration.isNotEmpty ? ' · ${t.duration}' : ''}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    trailing: IconButton(
+                      icon: const Icon(Icons.download_outlined, size: 20),
+                      tooltip: 'Scarica',
+                      onPressed: () {
+                        _controller.text = '${t.artist} - ${t.title}';
+                        setState(() {
+                          _streamMode = false;
+                          _urlMode = false;
+                          _audio = true;
+                        });
+                        _download();
+                      },
+                    ),
+                    onTap: () => _playStream(t),
+                  ),
+                )),
+          ] else
           Wrap(
             spacing: 8,
             runSpacing: 8,

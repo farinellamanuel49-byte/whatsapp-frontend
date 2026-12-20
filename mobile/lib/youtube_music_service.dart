@@ -16,6 +16,20 @@ import 'package:shared_preferences/shared_preferences.dart';
 ///
 /// ATTENZIONE: InnerTube non è un'API pubblica — può cambiare o
 /// fallire senza preavviso ed è contro i ToS di YouTube.
+/// Brano del catalogo YouTube Music (risultato di ricerca).
+class YtTrack {
+  YtTrack({
+    required this.videoId,
+    required this.title,
+    this.artist = '',
+    this.duration = '',
+  });
+  final String videoId;
+  final String title;
+  final String artist;
+  final String duration;
+}
+
 class YouTubeMusicService extends ChangeNotifier {
   YouTubeMusicService();
 
@@ -256,6 +270,71 @@ class YouTubeMusicService extends ChangeNotifier {
     return id;
   }
 
+  /// Cerca nel catalogo YT Music e ritorna una lista di brani.
+  Future<List<YtTrack>> searchTracks(String query) async {
+    if (!configured) {
+      lastError = 'Account Google non collegato (Impostazioni → YouTube Music)';
+      return const [];
+    }
+    final data = await _post('search', {'query': query}, label: 'Search');
+    if (data == null) return const [];
+    return _parseSearchResults(data);
+  }
+
+  /// Risolve l'URL audio streamabile di un videoId via endpoint InnerTube
+  /// `player`. Sceglie il miglior formato audio non cifrato disponibile.
+  /// L'URL googlevideo scade dopo ~6 ore.
+  Future<String?> streamUrl(String videoId) async {
+    if (!configured) {
+      lastError = 'Account Google non collegato';
+      return null;
+    }
+    final data = await _post('player',
+        {'videoId': videoId, 'contentCheckOk': true, 'racyCheckOk': true},
+        label: 'Player');
+    if (data == null) return null;
+    return _pickAudioUrl(data);
+  }
+
+  /// Estrae la migliore URL audio da streamingData.adaptiveFormats.
+  /// Preferisce audio/mp4 (AAC) poi audio/webm (Opus); salta i formati
+  /// con signatureCipher (richiederebbero deobfuscation JS).
+  String? _pickAudioUrl(Map<String, dynamic> data) {
+    final streaming = data['streamingData'];
+    if (streaming is! Map<String, dynamic>) {
+      lastError = 'Nessun formato stream (video non riproducibile)';
+      return null;
+    }
+    final formats = streaming['adaptiveFormats'];
+    if (formats is! List) {
+      lastError = 'Nessun formato stream';
+      return null;
+    }
+    String? best;
+    var bestScore = -1;
+    for (final f in formats) {
+      if (f is! Map<String, dynamic>) continue;
+      final mime = '${f['mimeType'] ?? ''}';
+      if (!mime.startsWith('audio/')) continue;
+      final url = f['url'];
+      if (url is! String || url.isEmpty) continue; // skip signatureCipher
+      var score = 0;
+      if (mime.contains('mp4')) score += 2;
+      if (mime.contains('webm')) score += 1;
+      final br = f['bitrate'] is int ? f['bitrate'] as int : 0;
+      score = score * 100000000 + br;
+      if (score > bestScore) {
+        bestScore = score;
+        best = url;
+      }
+    }
+    if (best == null) {
+      lastError = 'Nessun formato audio diretto (tutti cifrati)';
+      return null;
+    }
+    return best;
+  }
+
   /// Aggiunge un videoId ai "Brani piaciuti" (Liked Music) di YT Music.
   Future<bool> likeSong(String videoId) async {
     if (!configured) return false;
@@ -326,5 +405,106 @@ class YouTubeMusicService extends ChangeNotifier {
         _collectVideoIds(v, songRows, watchIds, anyIds);
       }
     }
+  }
+
+  /// Estrae i brani dai risultati della search WEB_REMIX.
+  /// Le righe brano sono `musicResponsiveListItemRenderer` con
+  /// playlistItemData.videoId + title/subtitle/lengthText.
+  List<YtTrack> _parseSearchResults(Map<String, dynamic> data) {
+    final tracks = <YtTrack>[];
+    final seen = <String>{};
+    _walkSearch(data, tracks, seen);
+    return tracks;
+  }
+
+  void _walkSearch(dynamic node, List<YtTrack> out, Set<String> seen) {
+    if (node is Map<String, dynamic>) {
+      final playlistItem = node['playlistItemData'];
+      if (playlistItem is Map<String, dynamic>) {
+        final vid = playlistItem['videoId'];
+        if (vid is String &&
+            vid.isNotEmpty &&
+            seen.add(vid) &&
+            node['title'] is Map<String, dynamic>) {
+          final title = _runsText(node['title']);
+          if (title.isNotEmpty) {
+            out.add(YtTrack(
+              videoId: vid,
+              title: title,
+              artist: _artistText(node),
+              duration: _durationText(node),
+            ));
+          }
+        }
+      }
+      // musicCardShelfRenderer / tile renderers con videoId diretto
+      final watch = node['watchEndpoint'];
+      if (watch is Map<String, dynamic> &&
+          watch['videoId'] is String &&
+          node['title'] is Map<String, dynamic>) {
+        final vid = watch['videoId'] as String;
+        if (vid.isNotEmpty && seen.add(vid)) {
+          final title = _runsText(node['title']);
+          if (title.isNotEmpty) {
+            out.add(YtTrack(
+              videoId: vid,
+              title: title,
+              artist: _artistText(node),
+              duration: _durationText(node),
+            ));
+          }
+        }
+      }
+      for (final v in node.values) {
+        _walkSearch(v, out, seen);
+      }
+    } else if (node is List) {
+      for (final v in node) {
+        _walkSearch(v, out, seen);
+      }
+    }
+  }
+
+  String _runsText(dynamic node) {
+    if (node is! Map<String, dynamic>) return '';
+    final runs = node['runs'];
+    if (runs is! List) return '';
+    return runs
+        .whereType<Map<String, dynamic>>()
+        .map((r) => '${r['text'] ?? ''}')
+        .join()
+        .trim();
+  }
+
+  /// Artista: prova longBylineText, poi subtitle (salta i separatori "•").
+  String _artistText(Map<String, dynamic> node) {
+    for (final key in ['longBylineText', 'shortBylineText', 'subtitle']) {
+      final t = _runsText(node[key]);
+      if (t.isNotEmpty) {
+        return t
+            .split('•')
+            .map((s) => s.trim())
+            .where((s) => s.isNotEmpty)
+            .join(' · ');
+      }
+    }
+    return '';
+  }
+
+  /// Durata: lengthText oppure fixedColumns[0].musicResponsiveListItemFixedColumnRenderer.text.
+  String _durationText(Map<String, dynamic> node) {
+    final lt = _runsText(node['lengthText']);
+    if (lt.isNotEmpty) return lt;
+    final cols = node['fixedColumns'];
+    if (cols is List && cols.isNotEmpty) {
+      final col = cols.first;
+      if (col is Map<String, dynamic>) {
+        final inner = col.values.first;
+        if (inner is Map<String, dynamic>) {
+          return _runsText(inner['text']);
+        }
+      }
+    }
+    return '';
   }
 }

@@ -1,12 +1,15 @@
 import 'package:flutter/foundation.dart';
 import 'package:just_audio/just_audio.dart';
 
-/// Traccia locale pronta per la riproduzione.
+/// Traccia pronta per la riproduzione: file locale oppure URL di streaming.
 class LocalTrack {
-  LocalTrack({required this.id, required this.title, required this.filePath});
+  LocalTrack({required this.id, required this.title, this.filePath, this.uri});
   final String id;
   final String title;
-  final String filePath;
+  final String? filePath;
+  final String? uri;
+
+  bool get isRemote => uri != null;
 }
 
 /// Modalità ripetizione: come nei servizi di streaming.
@@ -47,13 +50,31 @@ class PlayerService extends ChangeNotifier {
     if (tracks.isEmpty) return;
     queue = List.of(tracks);
     await player.setAudioSources(
-      tracks.map((t) => AudioSource.file(t.filePath, tag: t.id)).toList(),
+      tracks.map((t) => _sourceFor(t)).toList(),
       initialIndex: start.clamp(0, tracks.length - 1),
       initialPosition: Duration.zero,
     );
     index = start.clamp(0, tracks.length - 1);
     notifyListeners();
     await player.play();
+  }
+
+  AudioSource _sourceFor(LocalTrack t) {
+    if (t.uri != null) {
+      return AudioSource.uri(Uri.parse(t.uri!), tag: t.id);
+    }
+    return AudioSource.file(t.filePath!, tag: t.id);
+  }
+
+  /// Riproduce in streaming un URL remoto (es. YouTube Music).
+  /// Accoda opzionalmente altri URL per la coda "a seguire".
+  Future<void> playStream(String id, String title, String url,
+      {List<LocalTrack>? upNext}) async {
+    final tracks = <LocalTrack>[
+      LocalTrack(id: id, title: title, uri: url),
+      if (upNext != null) ...upNext,
+    ];
+    await playQueue(tracks);
   }
 
   Future<void> playAt(int i) async {
