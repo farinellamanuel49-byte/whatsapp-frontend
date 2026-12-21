@@ -208,7 +208,13 @@ function findOrCreateOAuthUser({ provider, sub, email, firstName, lastName }) {
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, "http://localhost")
-  const p = url.pathname
+  // In IIS l'app può essere montata sotto alias "/account" (con un
+  // rewrite /api/account/* → /account/*): accetta entrambi i prefissi.
+  let p = url.pathname
+  if (p === "/account" || p.startsWith("/account/")) {
+    p = "/api/account" + p.slice("/account".length)
+  }
+  if (p === "/api/account") p = "/api/account/"
 
   if (!p.startsWith("/api/account/")) {
     return sendJson(res, 404, { error: "non trovato" })
