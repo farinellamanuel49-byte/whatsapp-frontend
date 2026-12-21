@@ -201,7 +201,14 @@ class ApiClient {
     }
 
     final params = _cobaltParams(audio: audio, quality: quality);
-    final body = <String, dynamic>{'url': ytUrl, ...params};
+    // alwaysProxy: forza la modalità tunnel — il file passa dalla
+    // proxy di Cobalt invece di reindirizzare a googlevideo (che
+    // risponde 403/URL scaduti al telefono).
+    final body = <String, dynamic>{
+      'url': ytUrl,
+      ...params,
+      'alwaysProxy': true,
+    };
 
     Map<String, dynamic> resp;
     try {
