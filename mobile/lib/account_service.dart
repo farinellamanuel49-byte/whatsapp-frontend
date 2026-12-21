@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
+import 'package:google_sign_in/google_sign_in.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'config.dart';
@@ -18,6 +19,15 @@ class AccountService extends ChangeNotifier {
   final Settings _settings;
   static const _kToken = 'sceriffo_account_token';
   static const _kUser = 'sceriffo_account_user';
+
+  /// Web client ID di Google Cloud (quello di tipo "Applicazione web"),
+  /// usato come serverClientId per ottenere l'ID token. Passabile a
+  /// build-time con --dart-define=GOOGLE_SERVER_CLIENT_ID=...
+  static const _googleServerClientId = String.fromEnvironment(
+      'GOOGLE_SERVER_CLIENT_ID',
+      defaultValue:
+          '405846189224-r9b7dc6c7tsptai26em3rqfdfldgctqa.apps.googleusercontent.com');
+  static bool _googleInit = false;
 
   String? _token;
   Map<String, dynamic>? _user;
@@ -116,6 +126,67 @@ class AccountService extends ChangeNotifier {
           'usernameOrEmail': usernameOrEmail,
           'password': password,
         },
+      );
+      final data = r.data ?? {};
+      _token = data['token'] as String?;
+      _user = data['user'] as Map<String, dynamic>?;
+      final p = await SharedPreferences.getInstance();
+      await p.setString(_kToken, _token ?? '');
+      await p.setString(_kUser, jsonEncode(_user ?? {}));
+      return isLoggedIn;
+    } on DioException catch (e) {
+      final d = e.response?.data;
+      _error = d is Map && d['error'] != null
+          ? d['error'].toString()
+          : (e.message ?? 'Errore di rete');
+      return false;
+    } finally {
+      _busy = false;
+      notifyListeners();
+    }
+  }
+
+  /// Login con Google: google_sign_in → ID token → backend verifica
+  /// e crea/collega l'account Sceriffo Music.
+  Future<bool> loginGoogle() async {
+    if (_googleServerClientId.isEmpty) {
+      _error = 'Login Google non configurato (manca web client ID)';
+      notifyListeners();
+      return false;
+    }
+    String? idToken;
+    try {
+      if (!_googleInit) {
+        await GoogleSignIn.instance.initialize(
+            serverClientId: _googleServerClientId);
+        _googleInit = true;
+      }
+      final account = await GoogleSignIn.instance.authenticate();
+      idToken = account.authentication.idToken;
+    } on GoogleSignInException catch (e) {
+      // Cancelled dall'utente: nessun errore da mostrare.
+      if (e.code == GoogleSignInExceptionCode.canceled) return false;
+      _error = 'Google Sign-In: ${e.description ?? e.code.name}';
+      notifyListeners();
+      return false;
+    } catch (e) {
+      _error = 'Google Sign-In: $e';
+      notifyListeners();
+      return false;
+    }
+    if (idToken == null) {
+      _error = 'Google non ha restituito il token';
+      notifyListeners();
+      return false;
+    }
+
+    _busy = true;
+    _error = null;
+    notifyListeners();
+    try {
+      final r = await _dio().post<Map<String, dynamic>>(
+        '/api/account/oauth/google',
+        data: {'idToken': idToken},
       );
       final data = r.data ?? {};
       _token = data['token'] as String?;

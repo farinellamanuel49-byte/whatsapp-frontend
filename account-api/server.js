@@ -15,6 +15,8 @@
 // Variabili d'ambiente:
 //   PORT (default 8090), DATA_FILE (default ./account-data.json),
 //   API_KEY (se impostata, richiesta su tutte le rotte /api/account/*)
+//   GOOGLE_CLIENT_IDS: client ID ammessi per il login Google
+//     (web client ID, separati da virgola se più di uno)
 
 const http = require("http")
 const fs = require("fs")
@@ -24,6 +26,11 @@ const crypto = require("crypto")
 const PORT = Number(process.env.PORT) || 8090
 const DATA_FILE = process.env.DATA_FILE || path.join(__dirname, "account-data.json")
 const API_KEY = process.env.API_KEY || ""
+const GOOGLE_CLIENT_IDS = (process.env.GOOGLE_CLIENT_IDS ||
+  "405846189224-r9b7dc6c7tsptai26em3rqfdfldgctqa.apps.googleusercontent.com")
+  .split(",")
+  .map((s) => s.trim())
+  .filter(Boolean)
 
 // ---------- Persistenza ----------
 
@@ -209,7 +216,77 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true })
     }
 
-    // --- OAuth provider: struttura pronta, serve configurare le credenziali ---
+    // --- Login Google: l'app invia l'ID token di google_sign_in,
+    // il server lo verifica su Google e crea/collega l'account ---
+    if (p === "/api/account/oauth/google" && req.method === "POST") {
+      if (GOOGLE_CLIENT_IDS.length === 0) {
+        return sendJson(res, 501, { error: "Login Google non configurato" })
+      }
+      const b = await readBody(req)
+      const idToken = String(b.idToken || "")
+      if (!idToken) return sendJson(res, 400, { error: "idToken mancante" })
+
+      let claims
+      try {
+        const r = await fetch(
+          `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`,
+        )
+        claims = await r.json()
+      } catch (_) {
+        return sendJson(res, 401, { error: "Token Google non verificabile" })
+      }
+      if (!claims || claims.error) {
+        return sendJson(res, 401, { error: "Token Google non valido" })
+      }
+      if (!GOOGLE_CLIENT_IDS.includes(claims.aud)) {
+        return sendJson(res, 401, { error: "Token emesso per un'altra app" })
+      }
+      if (claims.email_verified !== "true" && claims.email_verified !== true) {
+        return sendJson(res, 401, { error: "Email Google non verificata" })
+      }
+      const email = String(claims.email || "").toLowerCase()
+      const sub = String(claims.sub || "")
+      if (!email || !sub) return sendJson(res, 401, { error: "Token senza email" })
+
+      // Cerca account esistente: stessa email oppure stesso sub Google.
+      let user = db.users.find(
+        (u) => u.provider === "google" && u.oauthSub === sub,
+      ) || db.users.find((u) => u.email.toLowerCase() === email)
+
+      if (!user) {
+        const name = String(claims.name || "").trim()
+        const parts = name.split(/\s+/)
+        const salt = crypto.randomBytes(16).toString("hex")
+        user = {
+          id: crypto.randomUUID(),
+          firstName: parts[0] || email.split("@")[0],
+          lastName: parts.slice(1).join(" ") || "-",
+          birthDate: "",
+          username: `g_${sub.slice(0, 16)}`,
+          email,
+          salt,
+          passwordHash: "",
+          provider: "google",
+          oauthSub: sub,
+          createdAt: new Date().toISOString(),
+        }
+        db.users.push(user)
+        db.playlists[user.id] = []
+        save()
+      } else if (user.provider !== "google") {
+        // Account locale esistente con la stessa email: collega Google.
+        user.provider = "google"
+        user.oauthSub = sub
+        save()
+      }
+
+      const token = crypto.randomBytes(32).toString("hex")
+      db.sessions[token] = { userId: user.id, createdAt: new Date().toISOString() }
+      save()
+      return sendJson(res, 200, { token, user: publicUser(user) })
+    }
+
+    // --- OAuth provider generico: struttura pronta ---
     const oauthMatch = p.match(/^\/api\/account\/oauth\/([a-z]+)$/)
     if (oauthMatch && req.method === "GET") {
       const provider = oauthMatch[1]

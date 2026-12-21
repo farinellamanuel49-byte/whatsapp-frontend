@@ -8,9 +8,8 @@ import '../youtube_music_service.dart';
 
 /// Account Sceriffo Music: registrazione diretta (nome, cognome,
 /// data di nascita ≥14 anni, username, email, password) e login.
-/// I login social (Google, Microsoft, Facebook, X, LinkedIn —
-/// tutti con OAuth2 pubblico e gratuito) si attiveranno quando il
-/// backend avrà le credenziali.
+/// Login social con OAuth2 pubblico e gratuito: Google attivo,
+/// Microsoft/Facebook/X/LinkedIn in arrivo di credenziali.
 /// Da qui si sincronizzano le playlist (nomi + brani) sul cloud.
 class AccountPage extends StatefulWidget {
   const AccountPage({super.key});
@@ -95,6 +94,16 @@ class _AccountPageState extends State<AccountPage> {
     ));
   }
 
+  Future<void> _loginGoogle() async {
+    final acct = context.read<AccountService>();
+    final ok = await acct.loginGoogle();
+    if (!mounted) return;
+    if (!ok && acct.error != null) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(acct.error!)));
+    }
+  }
+
   Future<void> _syncUpload() async {
     final acct = context.read<AccountService>();
     final ps = context.read<PlaylistService>();
@@ -166,7 +175,7 @@ class _AccountPageState extends State<AccountPage> {
               spacing: 8,
               runSpacing: 8,
               children: [
-                _SocialButton('Google', Icons.g_mobiledata, () => _social('Google')),
+                _SocialButton('Google', Icons.g_mobiledata, _loginGoogle),
                 _SocialButton('Microsoft', Icons.window, () => _social('Microsoft')),
                 _SocialButton('Facebook', Icons.facebook, () => _social('Facebook')),
                 _SocialButton('X', Icons.close, () => _social('X')),
