@@ -14,6 +14,25 @@ class LocalTrack {
   bool get isRemote => uri != null;
 }
 
+/// Voce di una coda mista: file locale ([filePath]) oppure brano
+/// YouTube Music in streaming ([videoId], URL risolto lazy).
+class QueueEntry {
+  QueueEntry({
+    required this.id,
+    required this.title,
+    this.filePath,
+    this.videoId,
+    this.thumb = '',
+  });
+  final String id;
+  final String title;
+  final String? filePath;
+  final String? videoId;
+  final String thumb;
+
+  bool get isStream => videoId != null;
+}
+
 /// Modalità ripetizione: come nei servizi di streaming.
 enum RepeatMode { off, all, one }
 
@@ -37,67 +56,108 @@ class PlayerService extends ChangeNotifier {
     });
   }
 
-  // --- Coda streaming lazy (YouTube Music) ---
-  // Le URL googlevideo vengono risolte una alla volta: niente attesa
-  // upfront per playlist lunghe.
-  List<YtTrack>? _streamTracks;
+  // --- Coda mista lazy (YouTube Music + file locali) ---
+  // Le voci si caricano una alla volta: i brani streaming risolvono
+  // l'URL solo quando tocca a loro, i file locali si aprono al volo.
+  List<QueueEntry>? _streamQueue;
   int _streamIndex = -1;
   Future<String?> Function(String videoId)? _streamResolver;
 
-  List<YtTrack>? get streamQueue => _streamTracks;
+  List<QueueEntry>? get streamQueue => _streamQueue;
 
-  /// Riproduce in streaming una lista di brani con coda sequenziale.
+  /// Voce di una coda mista: file locale oppure brano YT Music.
+  static QueueEntry localEntry(String id, String title, String filePath) =>
+      QueueEntry(id: id, title: title, filePath: filePath);
+
+  static QueueEntry ytEntry(YtTrack t) => QueueEntry(
+        id: t.videoId,
+        title: '${t.title} — ${t.artist}',
+        videoId: t.videoId,
+        thumb: t.thumb,
+      );
+
+  /// Riproduce in streaming una lista di brani YT Music con coda
+  /// sequenziale. Ritorna true se la riproduzione è partita.
   /// [resolver] converte videoId → URL audio (es. ytMusic.streamUrl).
-  Future<void> playStreamQueue(
+  Future<bool> playStreamQueue(
     List<YtTrack> tracks,
     int start,
     Future<String?> Function(String videoId) resolver,
-  ) async {
-    if (tracks.isEmpty) return;
-    _streamTracks = List.of(tracks);
-    _streamIndex = start.clamp(0, tracks.length - 1);
+  ) =>
+      playSmartQueue(
+          tracks.map(ytEntry).toList(), start: start, resolver: resolver);
+
+  /// Riproduce una coda mista (file locali + streaming YT Music)
+  /// con caricamento lazy delle voci. Ritorna true se è partito
+  /// almeno un brano.
+  Future<bool> playSmartQueue(
+    List<QueueEntry> entries, {
+    int start = 0,
+    Future<String?> Function(String videoId)? resolver,
+  }) async {
+    if (entries.isEmpty) return false;
+    _streamQueue = List.of(entries);
+    _streamIndex = start.clamp(0, entries.length - 1);
     _streamResolver = resolver;
-    await _playCurrentStream();
+    return _playCurrentStream();
   }
 
-  Future<void> _playCurrentStream() async {
-    final tracks = _streamTracks;
-    final resolver = _streamResolver;
-    if (tracks == null || resolver == null || _streamIndex < 0) return;
-    final t = tracks[_streamIndex];
-    final url = await resolver(t.videoId);
-    if (url == null) {
-      // Brano non riproducibile: salta al successivo
-      if (_streamIndex + 1 < tracks.length) {
-        _streamIndex++;
-        await _playCurrentStream();
-      }
-      return;
+  Future<bool> _playCurrentStream() async {
+    final queue = _streamQueue;
+    if (queue == null || _streamIndex < 0 || _streamIndex >= queue.length) {
+      return false;
     }
-    final track = LocalTrack(
-      id: t.videoId,
-      title: '${t.title} — ${t.artist}',
-      uri: url,
-    );
-    // Con coda streaming la ripetizione "tutto" la gestisce _onStreamEnded:
-    // just_audio deve restare in LoopMode.off altrimenti riavvia il singolo
-    // brano all'infinito. Solo "uno" usa il loop nativo.
+    final e = queue[_streamIndex];
+    final LocalTrack track;
+    if (e.filePath != null) {
+      track = LocalTrack(id: e.id, title: e.title, filePath: e.filePath);
+    } else {
+      final resolver = _streamResolver;
+      final vid = e.videoId;
+      if (resolver == null || vid == null) return false;
+      final url = await resolver(vid);
+      if (url == null) {
+        // Brano non risolvibile: salta al successivo
+        return _skipStreamForward();
+      }
+      track = LocalTrack(id: e.id, title: e.title, uri: url);
+    }
+    // Con coda lazy la ripetizione "tutto" la gestisce _onStreamEnded:
+    // just_audio deve restare in LoopMode.off altrimenti riavvia il
+    // singolo brano all'infinito. Solo "uno" usa il loop nativo.
     await player.setLoopMode(
         repeatMode == RepeatMode.one ? LoopMode.one : LoopMode.off);
     await playQueue([track], fromStream: true);
+    return true;
+  }
+
+  Future<bool> _skipStreamForward() async {
+    final queue = _streamQueue;
+    if (queue == null) return false;
+    while (_streamIndex + 1 < queue.length) {
+      _streamIndex++;
+      if (await _playCurrentStream()) return true;
+    }
+    if (repeatMode == RepeatMode.all && queue.isNotEmpty) {
+      _streamIndex = 0;
+      return _playCurrentStream();
+    }
+    _streamQueue = null;
+    _streamIndex = -1;
+    return false;
   }
 
   Future<void> _onStreamEnded() async {
-    final tracks = _streamTracks;
-    if (tracks == null || _streamResolver == null) return;
-    if (_streamIndex + 1 < tracks.length) {
+    final queue = _streamQueue;
+    if (queue == null) return;
+    if (_streamIndex + 1 < queue.length) {
       _streamIndex++;
       await _playCurrentStream();
-    } else if (repeatMode == RepeatMode.all) {
+    } else if (repeatMode == RepeatMode.all && queue.isNotEmpty) {
       _streamIndex = 0;
       await _playCurrentStream();
     } else {
-      _streamTracks = null;
+      _streamQueue = null;
       _streamIndex = -1;
     }
   }
@@ -122,8 +182,9 @@ class PlayerService extends ChangeNotifier {
       {int start = 0, bool fromStream = false}) async {
     if (tracks.isEmpty) return;
     if (!fromStream) {
-      _streamTracks = null;
+      _streamQueue = null;
       _streamIndex = -1;
+      _streamResolver = null;
     }
     queue = List.of(tracks);
     await player.setAudioSources(
@@ -171,12 +232,14 @@ class PlayerService extends ChangeNotifier {
   }
 
   Future<void> next() async {
-    // Coda streaming YT Music: la coda non è in just_audio, si avanza lazy.
-    if (_streamTracks != null && _streamResolver != null) {
-      if (_streamIndex + 1 < _streamTracks!.length) {
+    // Coda lazy (YT Music / mista): la coda non è in just_audio,
+    // si avanza un elemento alla volta.
+    if (_streamQueue != null) {
+      final q = _streamQueue!;
+      if (_streamIndex + 1 < q.length) {
         _streamIndex++;
         await _playCurrentStream();
-      } else if (repeatMode == RepeatMode.all) {
+      } else if (repeatMode == RepeatMode.all && q.isNotEmpty) {
         _streamIndex = 0;
         await _playCurrentStream();
       }
@@ -187,7 +250,7 @@ class PlayerService extends ChangeNotifier {
   }
 
   Future<void> previous() async {
-    if (_streamTracks != null && _streamResolver != null) {
+    if (_streamQueue != null) {
       if (player.position.inSeconds > 3) {
         await player.seek(Duration.zero);
         return;
@@ -221,9 +284,9 @@ class PlayerService extends ChangeNotifier {
       RepeatMode.all => RepeatMode.one,
       RepeatMode.one => RepeatMode.off,
     };
-    // Se c'è una coda streaming attiva, "tutto" non va a just_audio
+    // Se c'è una coda lazy attiva, "tutto" non va a just_audio
     // (riavvierebbe il singolo brano): lo gestisce _onStreamEnded.
-    final streaming = _streamTracks != null;
+    final streaming = _streamQueue != null;
     await player.setLoopMode(switch (repeatMode) {
       RepeatMode.off => LoopMode.off,
       RepeatMode.all => streaming ? LoopMode.off : LoopMode.all,
@@ -235,8 +298,9 @@ class PlayerService extends ChangeNotifier {
   Future<void> seek(Duration position) => player.seek(position);
 
   Future<void> stop() async {
-    _streamTracks = null;
+    _streamQueue = null;
     _streamIndex = -1;
+    _streamResolver = null;
     await player.stop();
     index = -1;
     queue = const [];

@@ -6,7 +6,11 @@ import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:uuid/uuid.dart';
 
-/// Una playlist contiene gli id dei DownloadItem (solo brani scaricati).
+import 'youtube_music_service.dart';
+
+/// Una playlist contiene gli id dei DownloadItem (solo brani scaricati)
+/// più eventuali brani in streaming YouTube Music, salvati come
+/// 'yt:<videoId>' in [trackIds] con i metadati in [ytMeta].
 class Playlist {
   Playlist({required this.id, required this.name, List<String>? trackIds})
       : trackIds = trackIds ?? [];
@@ -15,14 +19,56 @@ class Playlist {
   String name;
   final List<String> trackIds;
 
-  Map<String, dynamic> toJson() =>
-      {'id': id, 'name': name, 'trackIds': trackIds};
+  /// Metadati dei brani streaming: videoId → {title, artist, duration, thumb}.
+  final Map<String, Map<String, String>> ytMeta = {};
 
-  factory Playlist.fromJson(Map<String, dynamic> j) => Playlist(
-        id: j['id'] as String,
-        name: j['name'] as String? ?? 'Playlist',
-        trackIds: (j['trackIds'] as List?)?.cast<String>() ?? [],
-      );
+  /// Vero se [id] è un brano in streaming YouTube Music.
+  static bool isStreamId(String id) => id.startsWith('yt:');
+
+  static String streamId(String videoId) => 'yt:$videoId';
+
+  /// videoId di una voce 'yt:...' (null se non è streaming).
+  static String? videoIdOf(String id) =>
+      isStreamId(id) ? id.substring(3) : null;
+
+  /// Ricostruisce il YtTrack di una voce streaming, se i metadati ci sono.
+  YtTrack? ytTrackOf(String id) {
+    final vid = videoIdOf(id);
+    if (vid == null) return null;
+    final m = ytMeta[vid];
+    if (m == null) return null;
+    return YtTrack(
+      videoId: vid,
+      title: m['title'] ?? '',
+      artist: m['artist'] ?? '',
+      duration: m['duration'] ?? '',
+      thumb: m['thumb'] ?? '',
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'trackIds': trackIds,
+        'ytMeta': ytMeta,
+      };
+
+  factory Playlist.fromJson(Map<String, dynamic> j) {
+    final p = Playlist(
+      id: j['id'] as String,
+      name: j['name'] as String? ?? 'Playlist',
+      trackIds: (j['trackIds'] as List?)?.cast<String>() ?? [],
+    );
+    final meta = j['ytMeta'];
+    if (meta is Map) {
+      meta.forEach((k, v) {
+        if (v is Map) {
+          p.ytMeta['$k'] = v.map((a, b) => MapEntry('$a', '$b'));
+        }
+      });
+    }
+    return p;
+  }
 }
 
 /// Gestisce playlist locali persistite in documents/playlists.json.
@@ -81,6 +127,25 @@ class PlaylistService extends ChangeNotifier {
     notifyListeners();
     _persist();
   }
+
+  /// Aggiunge un brano in streaming YouTube Music (con i suoi metadati).
+  void addStreamTrack(Playlist p, YtTrack t) {
+    final id = Playlist.streamId(t.videoId);
+    if (p.trackIds.contains(id)) return;
+    p.trackIds.add(id);
+    p.ytMeta[t.videoId] = {
+      'title': t.title,
+      'artist': t.artist,
+      'duration': t.duration,
+      'thumb': t.thumb,
+    };
+    notifyListeners();
+    _persist();
+  }
+
+  /// Vero se il brano (download o streaming) è in almeno una playlist.
+  bool containsEntry(String trackId) =>
+      playlists.any((p) => p.trackIds.contains(trackId));
 
   void removeTrack(Playlist p, String trackId) {
     p.trackIds.remove(trackId);

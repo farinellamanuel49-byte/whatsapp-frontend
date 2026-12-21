@@ -5,6 +5,7 @@ import '../api_client.dart';
 import '../download_manager.dart';
 import '../player_service.dart';
 import '../screens/settings_dialog.dart';
+import '../widgets/add_to_playlist.dart';
 import '../youtube_music_service.dart';
 
 /// Scheda "Cerca": ricerca per titolo o link diretto, poi avvia il download.
@@ -76,10 +77,17 @@ class _SearchPageState extends State<SearchPage> {
     final player = context.read<PlayerService>();
     final i = _streamResults.indexWhere((e) => e.videoId == track.videoId);
     setState(() => _streamPlayingId = track.videoId);
-    await player.playStreamQueue(
+    final ok = await player.playStreamQueue(
         _streamResults, i < 0 ? 0 : i, yt.streamUrl);
     if (!mounted) return;
     setState(() => _streamPlayingId = null);
+    if (!ok) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(yt.lastError.isEmpty
+            ? 'Stream non disponibile'
+            : yt.lastError),
+      ));
+    }
   }
 
   Future<void> _download() async {
@@ -233,18 +241,28 @@ class _SearchPageState extends State<SearchPage> {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
-                    trailing: IconButton(
-                      icon: const Icon(Icons.download_outlined, size: 20),
-                      tooltip: 'Scarica',
-                      onPressed: () {
-                        _controller.text = '${t.artist} - ${t.title}';
-                        setState(() {
-                          _streamMode = false;
-                          _urlMode = false;
-                          _audio = true;
-                        });
-                        _download();
-                      },
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        IconButton(
+                          icon: const Icon(Icons.playlist_add, size: 20),
+                          tooltip: 'Aggiungi a playlist',
+                          onPressed: () => addYtTrackToPlaylist(context, t),
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.download_outlined, size: 20),
+                          tooltip: 'Scarica',
+                          onPressed: () {
+                            _controller.text = '${t.artist} - ${t.title}';
+                            setState(() {
+                              _streamMode = false;
+                              _urlMode = false;
+                              _audio = true;
+                            });
+                            _download();
+                          },
+                        ),
+                      ],
                     ),
                     onTap: () => _playStream(t),
                   ),

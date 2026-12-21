@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../download_manager.dart';
 import '../player_service.dart';
 import '../youtube_music_service.dart';
+import '../widgets/add_to_playlist.dart';
 
 /// Home dello streaming YouTube Music: sezioni della pagina ufficiale
 /// (classifiche, mood, generi, nuovi brani) lette via InnerTube browse.
@@ -48,11 +49,21 @@ class _StreamHomePageState extends State<StreamHomePage> {
     final tracks = sectionTracks.isEmpty ? [t] : sectionTracks;
     final i = tracks.indexWhere((e) => e.videoId == t.videoId);
     setState(() => _playingId = t.videoId);
-    await player.playStreamQueue(
+    final ok = await player.playStreamQueue(
         tracks, i < 0 ? 0 : i, yt.streamUrl);
     if (!mounted) return;
     setState(() => _playingId = null);
+    if (!ok) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(yt.lastError.isEmpty
+            ? 'Stream non disponibile'
+            : yt.lastError),
+      ));
+    }
   }
+
+  /// Aggiunge il brano in streaming a una playlist (o ne crea una).
+  void _addToPlaylist(YtTrack t) => addYtTrackToPlaylist(context, t);
 
   /// Download opzionale del brano (per l'ascolto offline).
   Future<void> _downloadTrack(YtTrack t) async {
@@ -134,6 +145,7 @@ class _StreamHomePageState extends State<StreamHomePage> {
                       onPlay: _play,
                       onTile: _openSection,
                       onDownload: _downloadTrack,
+                      onPlaylist: _addToPlaylist,
                     ),
                   ),
                 ),
@@ -148,12 +160,14 @@ class _SectionView extends StatelessWidget {
     required this.onPlay,
     required this.onTile,
     required this.onDownload,
+    required this.onPlaylist,
   });
   final YtSection section;
   final String? playingId;
   final void Function(YtTrack, List<YtTrack>) onPlay;
   final void Function(YtTile) onTile;
   final void Function(YtTrack) onDownload;
+  final void Function(YtTrack) onPlaylist;
 
   @override
   Widget build(BuildContext context) {
@@ -212,10 +226,20 @@ class _SectionView extends StatelessWidget {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),
-                trailing: IconButton(
-                  icon: const Icon(Icons.download_outlined, size: 20),
-                  tooltip: 'Scarica per offline',
-                  onPressed: () => onDownload(t),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton(
+                      icon: const Icon(Icons.playlist_add, size: 20),
+                      tooltip: 'Aggiungi a playlist',
+                      onPressed: () => onPlaylist(t),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.download_outlined, size: 20),
+                      tooltip: 'Scarica per offline',
+                      onPressed: () => onDownload(t),
+                    ),
+                  ],
                 ),
                 onTap: () => onPlay(t, section.tracks),
               )),
@@ -331,10 +355,17 @@ class _StreamSectionPageState extends State<StreamSectionPage> {
     final player = context.read<PlayerService>();
     final i = _tracks.indexWhere((e) => e.videoId == t.videoId);
     setState(() => _playingId = t.videoId);
-    await player.playStreamQueue(
+    final ok = await player.playStreamQueue(
         _tracks, i < 0 ? 0 : i, yt.streamUrl);
     if (!mounted) return;
     setState(() => _playingId = null);
+    if (!ok) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(yt.lastError.isEmpty
+            ? 'Stream non disponibile'
+            : yt.lastError),
+      ));
+    }
   }
 
   /// Download opzionale del brano (per l'ascolto offline).
@@ -371,14 +402,20 @@ class _StreamSectionPageState extends State<StreamSectionPage> {
                     final t = _tracks[i];
                     return ListTile(
                       dense: true,
-                      leading: _playingId == t.videoId
-                          ? const SizedBox(
-                              width: 20,
-                              height: 20,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : Text('${i + 1}',
-                              style: const TextStyle(color: Colors.white38)),
+                      contentPadding: EdgeInsets.zero,
+                      leading: ClipRRect(
+                        borderRadius: BorderRadius.circular(6),
+                        child: SizedBox(
+                          width: 44,
+                          height: 44,
+                          child: t.thumb.isNotEmpty
+                              ? Image.network(t.thumb,
+                                  fit: BoxFit.cover,
+                                  errorBuilder: (_, __, ___) =>
+                                      _thumbPlaceholder())
+                              : _thumbPlaceholder(),
+                        ),
+                      ),
                       title: Text(t.title,
                           maxLines: 1, overflow: TextOverflow.ellipsis),
                       subtitle: Text(
@@ -386,10 +423,22 @@ class _StreamSectionPageState extends State<StreamSectionPage> {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                       ),
-                      trailing: IconButton(
-                        icon: const Icon(Icons.download_outlined, size: 20),
-                        tooltip: 'Scarica per offline',
-                        onPressed: () => _download(t),
+                      trailing: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          IconButton(
+                            icon: const Icon(Icons.playlist_add, size: 20),
+                            tooltip: 'Aggiungi a playlist',
+                            onPressed: () =>
+                                addYtTrackToPlaylist(context, t),
+                          ),
+                          IconButton(
+                            icon:
+                                const Icon(Icons.download_outlined, size: 20),
+                            tooltip: 'Scarica per offline',
+                            onPressed: () => _download(t),
+                          ),
+                        ],
                       ),
                       onTap: () => _play(t),
                     );

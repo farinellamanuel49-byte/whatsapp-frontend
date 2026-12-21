@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../download_manager.dart';
 import '../player_service.dart';
 import '../playlist_service.dart';
+import '../youtube_music_service.dart';
 
 /// Scheda "Playlist": crea e gestisce playlist di brani scaricati.
 class PlaylistsPage extends StatelessWidget {
@@ -12,7 +13,6 @@ class PlaylistsPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final playlists = context.watch<PlaylistService>();
-    final dm = context.watch<DownloadManager>();
 
     return Scaffold(
       appBar: AppBar(
@@ -51,10 +51,6 @@ class PlaylistsPage extends StatelessWidget {
               itemCount: playlists.playlists.length,
               itemBuilder: (context, i) {
                 final p = playlists.playlists[i];
-                final available = p.trackIds
-                    .where((id) => dm.items.any(
-                        (e) => e.id == id && e.finished && e.filePath != null))
-                    .length;
                 return Card(
                   margin: const EdgeInsets.only(bottom: 8),
                   child: ListTile(
@@ -62,7 +58,7 @@ class PlaylistsPage extends StatelessWidget {
                         color: Color(0xFF4FE3C0)),
                     title: Text(p.name,
                         style: const TextStyle(fontWeight: FontWeight.w600)),
-                    subtitle: Text('$available brani'),
+                    subtitle: Text('${p.trackIds.length} brani'),
                     trailing: PopupMenuButton<String>(
                       onSelected: (v) async {
                         if (v == 'rename') {
@@ -167,44 +163,128 @@ class PlaylistsPage extends StatelessWidget {
   }
 }
 
-/// Dettaglio di una playlist: brani, riproduzione, shuffle, rimozione.
+/// Una voce mostrata nel dettaglio playlist: download locale oppure
+/// brano YouTube Music in streaming.
+class _PlaylistEntry {
+  _PlaylistEntry({
+    required this.storageId,
+    required this.title,
+    required this.subtitle,
+    this.thumb = '',
+    this.download,
+    this.yt,
+  });
+  final String storageId;
+  final String title;
+  final String subtitle;
+  final String thumb;
+  final DownloadItem? download;
+  final YtTrack? yt;
+
+  bool get isStream => yt != null;
+}
+
+/// Dettaglio di una playlist: brani (download + streaming),
+/// riproduzione, shuffle, rimozione.
 class PlaylistDetailPage extends StatelessWidget {
   const PlaylistDetailPage({super.key, required this.playlist});
   final Playlist playlist;
 
-  List<DownloadItem> _tracks(BuildContext context) {
+  /// Voci visibili nell'ordine della playlist. I download non più
+  /// presenti vengono saltati (restano in coda come "stale").
+  List<_PlaylistEntry> _entries(BuildContext context) {
     final dm = context.read<DownloadManager>();
-    return playlist.trackIds
-        .map((id) => dm.items.where((e) => e.id == id).firstOrNull)
-        .whereType<DownloadItem>()
-        .where((e) => e.finished && e.filePath != null)
-        .toList();
+    final out = <_PlaylistEntry>[];
+    for (final id in playlist.trackIds) {
+      final vid = Playlist.videoIdOf(id);
+      if (vid != null) {
+        final t = playlist.ytTrackOf(id);
+        out.add(_PlaylistEntry(
+          storageId: id,
+          title: t?.title ?? 'Brano YT Music',
+          subtitle: [
+            if ((t?.artist ?? '').isNotEmpty) t!.artist,
+            if ((t?.duration ?? '').isNotEmpty) t!.duration,
+            'Streaming',
+          ].join(' · '),
+          thumb: t?.thumb ?? '',
+          yt: t ??
+              YtTrack(videoId: vid, title: 'Brano YT Music'),
+        ));
+      } else {
+        final item = dm.items
+            .where((e) => e.id == id && e.finished && e.filePath != null)
+            .firstOrNull;
+        if (item != null) {
+          out.add(_PlaylistEntry(
+            storageId: id,
+            title: item.fileName ?? item.label,
+            subtitle: '${item.label} · Download',
+            download: item,
+          ));
+        }
+      }
+    }
+    return out;
   }
 
-  Future<void> _playAll(BuildContext context, {bool shuffle = false}) async {
-    final tracks = _tracks(context)
-        .map((e) => LocalTrack(
-              id: e.id,
-              title: e.fileName ?? e.label,
-              filePath: e.filePath!,
-            ))
-        .toList();
-    if (tracks.isEmpty) {
+  /// Voci come QueueEntry per la riproduzione lazy mista.
+  List<QueueEntry> _queueEntries(List<_PlaylistEntry> entries) => entries
+      .map((e) => e.yt != null
+          ? PlayerService.ytEntry(e.yt!)
+          : PlayerService.localEntry(
+              e.storageId, e.title, e.download!.filePath!))
+      .toList();
+
+  Future<void> _playAll(BuildContext context,
+      {bool shuffle = false, int? start}) async {
+    final entries = _entries(context);
+    if (entries.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Nessun brano disponibile in playlist.')),
       );
       return;
     }
     final player = context.read<PlayerService>();
-    await player.playQueue(tracks);
-    if (shuffle) await player.toggleShuffle();
-    if (context.mounted) Navigator.of(context).maybePop();
+    final hasStream = entries.any((e) => e.isStream);
+    if (!hasStream) {
+      // Solo file locali: coda completa in just_audio (seek/next reali).
+      final tracks = entries
+          .map((e) => LocalTrack(
+                id: e.storageId,
+                title: e.title,
+                filePath: e.download!.filePath!,
+              ))
+          .toList();
+      await player.playQueue(tracks, start: start ?? 0);
+      if (shuffle) await player.toggleShuffle();
+    } else {
+      // Mista o solo streaming: caricamento lazy, URL risolti uno alla volta.
+      final yt = context.read<YouTubeMusicService>();
+      final ok = await player.playSmartQueue(
+        _queueEntries(entries),
+        start: start ?? 0,
+        resolver: yt.streamUrl,
+      );
+      if (!ok && context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(yt.lastError.isEmpty
+              ? 'Nessun brano riproducibile.'
+              : yt.lastError),
+        ));
+        return;
+      }
+    }
+    // Play-all torna alla lista; il play di un singolo brano no.
+    if (context.mounted && start == null) {
+      Navigator.of(context).maybePop();
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     context.watch<PlaylistService>(); // rebuild su modifiche playlist
-    final tracks = _tracks(context);
+    final entries = _entries(context);
 
     return Scaffold(
       appBar: AppBar(
@@ -222,19 +302,19 @@ class PlaylistDetailPage extends StatelessWidget {
           ),
         ],
       ),
-      body: tracks.isEmpty
+      body: entries.isEmpty
           ? Center(
               child: Text(
-                'Playlist vuota.\nAggiungi brani dalla scheda Download.',
+                'Playlist vuota.\nAggiungi brani streaming dalle sezioni\nYouTube Music o download dalla scheda Download.',
                 textAlign: TextAlign.center,
                 style: const TextStyle(color: Colors.white54),
               ),
             )
           : ReorderableListView.builder(
               padding: const EdgeInsets.all(12),
-              itemCount: tracks.length,
+              itemCount: entries.length,
               onReorder: (oldI, newI) {
-                final orderedIds = tracks.map((t) => t.id).toList();
+                final orderedIds = entries.map((e) => e.storageId).toList();
                 if (newI > oldI) newI--;
                 final moved = orderedIds.removeAt(oldI);
                 orderedIds.insert(newI, moved);
@@ -243,44 +323,53 @@ class PlaylistDetailPage extends StatelessWidget {
                     .reorderVisible(playlist, orderedIds);
               },
               itemBuilder: (context, i) {
-                final item = tracks[i];
+                final e = entries[i];
                 return Card(
-                  key: ValueKey(item.id),
+                  key: ValueKey(e.storageId),
                   margin: const EdgeInsets.only(bottom: 6),
                   child: ListTile(
                     dense: true,
-                    leading: const Icon(Icons.music_note,
-                        color: Color(0xFF4FE3C0), size: 20),
-                    title: Text(item.fileName ?? item.label,
+                    contentPadding: EdgeInsets.zero,
+                    leading: ClipRRect(
+                      borderRadius: BorderRadius.circular(6),
+                      child: SizedBox(
+                        width: 44,
+                        height: 44,
+                        child: e.thumb.isNotEmpty
+                            ? Image.network(e.thumb,
+                                fit: BoxFit.cover,
+                                errorBuilder: (_, __, ___) => const Icon(
+                                    Icons.music_note,
+                                    color: Colors.white24,
+                                    size: 20))
+                            : Icon(
+                                e.isStream
+                                    ? Icons.stream
+                                    : Icons.music_note,
+                                color: const Color(0xFF4FE3C0),
+                                size: 20,
+                              ),
+                      ),
+                    ),
+                    title: Text(e.title,
                         maxLines: 1, overflow: TextOverflow.ellipsis),
-                    subtitle: Text(item.label,
+                    subtitle: Text(e.subtitle,
                         maxLines: 1,
-                        style: const TextStyle(fontSize: 11, color: Colors.white54)),
+                        style: const TextStyle(
+                            fontSize: 11, color: Colors.white54)),
                     trailing: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         IconButton(
                           icon: const Icon(Icons.play_arrow, size: 20),
-                          onPressed: () async {
-                            final player = context.read<PlayerService>();
-                            await player.playQueue(
-                              tracks
-                                  .map((e) => LocalTrack(
-                                        id: e.id,
-                                        title: e.fileName ?? e.label,
-                                        filePath: e.filePath!,
-                                      ))
-                                  .toList(),
-                              start: i,
-                            );
-                          },
+                          onPressed: () => _playAll(context, start: i),
                         ),
                         IconButton(
                           icon: const Icon(Icons.remove_circle_outline,
                               size: 20, color: Colors.redAccent),
                           onPressed: () => context
                               .read<PlaylistService>()
-                              .removeTrack(playlist, item.id),
+                              .removeTrack(playlist, e.storageId),
                         ),
                       ],
                     ),
