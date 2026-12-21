@@ -32,6 +32,16 @@ const GOOGLE_CLIENT_IDS = (process.env.GOOGLE_CLIENT_IDS ||
   .map((s) => s.trim())
   .filter(Boolean)
 
+// Microsoft (Azure AD app registration)
+const MS_CLIENT_ID = process.env.MICROSOFT_CLIENT_ID || ""
+const MS_CLIENT_SECRET = process.env.MICROSOFT_CLIENT_SECRET || ""
+const MS_TENANT = process.env.MICROSOFT_TENANT || "common"
+const MS_REDIRECT = process.env.MICROSOFT_REDIRECT_URI ||
+  "http://82.223.13.114/api/account/oauth/microsoft/callback"
+
+// State OAuth monouso (anti CSRF), in memoria.
+const oauthStates = new Map() // state -> scadenza ms
+
 // ---------- Persistenza ----------
 
 let db = { users: [], sessions: {}, playlists: {} }
@@ -120,6 +130,73 @@ function ageFromBirthDate(birthDate) {
   const m = now.getMonth() - d.getMonth()
   if (m < 0 || (m === 0 && now.getDate() < d.getDate())) age--
   return age
+}
+
+// ---------- OAuth helpers ----------
+
+function newOAuthState() {
+  const s = crypto.randomBytes(16).toString("hex")
+  oauthStates.set(s, Date.now() + 10 * 60 * 1000)
+  return s
+}
+
+function consumeOAuthState(s) {
+  const exp = oauthStates.get(s)
+  oauthStates.delete(s)
+  return !!exp && exp > Date.now()
+}
+
+/// HTML che riporta l'esito del login all'app via deep link
+/// sceriffo://auth?token=...&user=... oppure ?error=...
+function finishOAuth(res, user, errorMsg) {
+  const params = new URLSearchParams()
+  if (errorMsg) {
+    params.set("error", errorMsg)
+  } else {
+    const token = crypto.randomBytes(32).toString("hex")
+    db.sessions[token] = { userId: user.id, createdAt: new Date().toISOString() }
+    save()
+    params.set("token", token)
+    params.set("user", JSON.stringify(publicUser(user)))
+  }
+  const deepLink = `sceriffo://auth?${params.toString()}`
+  res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" })
+  res.end(`<!doctype html><meta charset="utf-8">
+<title>Sceriffo Music</title>
+<script>location.href=${JSON.stringify(deepLink)};</script>
+<p>Accesso completato. Puoi chiudere questa pagina.</p>`)
+}
+
+/// Trova o crea l'utente per un login OAuth: match per provider+sub,
+/// poi per email (collega account esistente).
+function findOrCreateOAuthUser({ provider, sub, email, firstName, lastName }) {
+  let user =
+    db.users.find((u) => u.provider === provider && u.oauthSub === sub) ||
+    db.users.find((u) => u.email.toLowerCase() === email.toLowerCase())
+  if (!user) {
+    const salt = crypto.randomBytes(16).toString("hex")
+    user = {
+      id: crypto.randomUUID(),
+      firstName: firstName || email.split("@")[0],
+      lastName: lastName || "-",
+      birthDate: "",
+      username: `${provider}_${sub.slice(0, 16)}`,
+      email,
+      salt,
+      passwordHash: "",
+      provider,
+      oauthSub: sub,
+      createdAt: new Date().toISOString(),
+    }
+    db.users.push(user)
+    db.playlists[user.id] = []
+    save()
+  } else if (user.provider !== provider) {
+    user.provider = provider
+    user.oauthSub = sub
+    save()
+  }
+  return user
 }
 
 // ---------- Route ----------
@@ -284,6 +361,75 @@ const server = http.createServer(async (req, res) => {
       db.sessions[token] = { userId: user.id, createdAt: new Date().toISOString() }
       save()
       return sendJson(res, 200, { token, user: publicUser(user) })
+    }
+
+    // --- Microsoft (Azure AD): code flow gestito dal backend ---
+    if (p === "/api/account/oauth/microsoft/start" && req.method === "GET") {
+      if (!MS_CLIENT_ID || !MS_CLIENT_SECRET) {
+        return sendJson(res, 501, { error: "Login Microsoft non configurato" })
+      }
+      const state = newOAuthState()
+      const authUrl =
+        `https://login.microsoftonline.com/${MS_TENANT}/oauth2/v2.0/authorize` +
+        `?client_id=${encodeURIComponent(MS_CLIENT_ID)}` +
+        `&response_type=code&response_mode=query` +
+        `&redirect_uri=${encodeURIComponent(MS_REDIRECT)}` +
+        `&scope=${encodeURIComponent("openid profile email")}` +
+        `&state=${state}`
+      res.writeHead(302, { Location: authUrl })
+      return res.end()
+    }
+
+    if (p === "/api/account/oauth/microsoft/callback" && req.method === "GET") {
+      const errParam = url.searchParams.get("error")
+      if (errParam) return finishOAuth(res, null, errParam)
+      const code = url.searchParams.get("code")
+      const state = url.searchParams.get("state")
+      if (!code || !consumeOAuthState(state || "")) {
+        return finishOAuth(res, null, "sessione non valida")
+      }
+      try {
+        const tokenResp = await fetch(
+          `https://login.microsoftonline.com/${MS_TENANT}/oauth2/v2.0/token`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/x-www-form-urlencoded" },
+            body: new URLSearchParams({
+              client_id: MS_CLIENT_ID,
+              client_secret: MS_CLIENT_SECRET,
+              code,
+              redirect_uri: MS_REDIRECT,
+              grant_type: "authorization_code",
+              scope: "openid profile email",
+            }),
+          },
+        )
+        const tokens = await tokenResp.json()
+        if (!tokens.access_token) {
+          return finishOAuth(res, null, "token Microsoft non ottenuto")
+        }
+        const uiResp = await fetch("https://graph.microsoft.com/oidc/userinfo", {
+          headers: { Authorization: `Bearer ${tokens.access_token}` },
+        })
+        const info = await uiResp.json()
+        const sub = String(info.sub || info.oid || "")
+        const email = String(
+          info.email || info.preferred_username || `${sub}@outlook.local`,
+        ).toLowerCase()
+        if (!sub || !email) return finishOAuth(res, null, "profilo Microsoft vuoto")
+        const name = String(info.name || "").trim()
+        const parts = name.split(/\s+/)
+        const user = findOrCreateOAuthUser({
+          provider: "microsoft",
+          sub,
+          email,
+          firstName: parts[0] || "",
+          lastName: parts.slice(1).join(" "),
+        })
+        return finishOAuth(res, user)
+      } catch (e) {
+        return finishOAuth(res, null, e.message || "errore Microsoft")
+      }
     }
 
     // --- OAuth provider generico: struttura pronta ---

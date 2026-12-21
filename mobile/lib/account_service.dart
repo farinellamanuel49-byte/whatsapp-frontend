@@ -1,9 +1,11 @@
 import 'dart:convert';
 
+import 'package:app_links/app_links.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import 'config.dart';
 import 'download_manager.dart';
@@ -54,6 +56,66 @@ class AccountService extends ChangeNotifier {
         _user = jsonDecode(raw) as Map<String, dynamic>;
       } catch (_) {}
     }
+    notifyListeners();
+
+    // Deep link di ritorno dai login OAuth social:
+    // il backend risponde sceriffo://auth?token=...&user={...}
+    final appLinks = AppLinks();
+    appLinks.uriLinkStream.listen(_handleAuthLink);
+    final initial = await appLinks.getInitialLink();
+    if (initial != null) _handleAuthLink(initial);
+  }
+
+  /// Login social via browser (Microsoft, Facebook, X, LinkedIn):
+  /// apre /api/account/oauth/<provider>/start sul backend, che
+  /// reindirizza al provider; al ritorno il backend ci rimanda qui
+  /// con sceriffo://auth?token=... Il token arriva via deep link.
+  Future<bool> loginWithProvider(String provider) async {
+    final url = Uri.parse(
+        '${_settings.baseUrl}/api/account/oauth/$provider/start');
+    try {
+      final ok = await launchUrl(url,
+          mode: LaunchMode.externalApplication);
+      if (!ok) {
+        _error = 'Impossibile aprire il browser';
+        notifyListeners();
+        return false;
+      }
+      return true;
+    } catch (e) {
+      _error = 'Login $provider: $e';
+      notifyListeners();
+      return false;
+    }
+  }
+
+  void _handleAuthLink(Uri uri) {
+    if (uri.scheme != 'sceriffo' || uri.host != 'auth') return;
+    final token = uri.queryParameters['token'];
+    if (token == null || token.isEmpty) {
+      final err = uri.queryParameters['error'];
+      if (err != null && err.isNotEmpty) {
+        _error = 'Login social fallito: $err';
+        notifyListeners();
+      }
+      return;
+    }
+    try {
+      final userRaw = uri.queryParameters['user'];
+      _token = token;
+      _user = userRaw != null
+          ? jsonDecode(Uri.decodeComponent(userRaw)) as Map<String, dynamic>
+          : {};
+    } catch (_) {
+      _error = 'Login social: risposta non valida';
+      notifyListeners();
+      return;
+    }
+    SharedPreferences.getInstance().then((p) async {
+      await p.setString(_kToken, _token!);
+      await p.setString(_kUser, jsonEncode(_user));
+    });
+    _error = null;
     notifyListeners();
   }
 

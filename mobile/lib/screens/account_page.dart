@@ -88,10 +88,19 @@ class _AccountPageState extends State<AccountPage> {
     }
   }
 
-  void _social(String provider) {
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-      content: Text('Login con $provider non ancora disponibile'),
-    ));
+  /// Login social via browser: apre il provider, il backend riporta
+  /// l'esito via deep link sceriffo://auth (AccountService lo gestisce).
+  Future<void> _social(String provider, String id) async {
+    final acct = context.read<AccountService>();
+    final ok = await acct.loginWithProvider(id);
+    if (!mounted) return;
+    if (!ok && acct.error != null) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(acct.error!)));
+    } else if (ok) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text('Completa il login con $provider nel browser')));
+    }
   }
 
   Future<void> _loginGoogle() async {
@@ -176,10 +185,10 @@ class _AccountPageState extends State<AccountPage> {
               runSpacing: 8,
               children: [
                 _SocialButton('Google', Icons.g_mobiledata, _loginGoogle),
-                _SocialButton('Microsoft', Icons.window, () => _social('Microsoft')),
-                _SocialButton('Facebook', Icons.facebook, () => _social('Facebook')),
-                _SocialButton('X', Icons.close, () => _social('X')),
-                _SocialButton('LinkedIn', Icons.business, () => _social('LinkedIn')),
+                _SocialButton('Microsoft', Icons.window, () => _social('Microsoft', 'microsoft')),
+                _SocialButton('Facebook', Icons.facebook, () => _social('Facebook', 'facebook')),
+                _SocialButton('X', Icons.close, () => _social('X', 'x')),
+                _SocialButton('LinkedIn', Icons.business, () => _social('LinkedIn', 'linkedin')),
               ],
             ),
             const SizedBox(height: 20),
