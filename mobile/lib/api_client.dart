@@ -7,16 +7,15 @@ import 'config.dart';
 /// Chiave API condivisa con il backend IIS (web.config / server.js).
 const String kApiKey = 'WaDl-2026-9F2C8E4B1A7D6F03C5B9E2A48D1F7A92';
 
-/// Cobalt self-hosted dietro Cloudflare Tunnel. Download YouTube/audio/video.
-/// Sovrascrivibile a build-time con --dart-define=COBALT_URL/COBALT_API_KEY.
+/// API download self-hosted su http://82.223.13.114 (stesso server
+/// dell'API IIS). Download YouTube/audio/video in modalità tunnel.
+/// Sovrascrivibile a build-time con --dart-define=COBALT_URL.
 const String kCobaltUrl = String.fromEnvironment(
     'COBALT_URL',
-    defaultValue:
-        'https://fence-violin-customs-appropriate.trycloudflare.com');
+    defaultValue: 'http://82.223.13.114');
 const String kCobaltApiKey = String.fromEnvironment(
     'COBALT_API_KEY',
-    defaultValue:
-        '290f64f0a911460ea83fcd9668d2e93a0ab67030e44742998f42c69bbfac614e');
+    defaultValue: '');
 
 class ApiException implements Exception {
   ApiException(this.message);
@@ -219,6 +218,8 @@ class ApiClient {
           headers: {
             'Accept': 'application/json',
             'Content-Type': 'application/json',
+            // Stessa API key del backend IIS (X-API-Key).
+            'X-API-Key': kApiKey,
             if (kCobaltApiKey.isNotEmpty)
               'Authorization': 'Api-Key $kCobaltApiKey',
           },
