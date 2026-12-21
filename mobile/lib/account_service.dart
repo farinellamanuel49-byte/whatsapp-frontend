@@ -36,7 +36,7 @@ class AccountService extends ChangeNotifier {
   /// portal.azure.com → App registrations.
   static const _msClientId = String.fromEnvironment(
       'MICROSOFT_CLIENT_ID',
-      defaultValue: '');
+      defaultValue: '3f82ebec-6a9b-413c-bb14-d694167f4a8e');
   static const _msRedirect = 'sceriffoauth://oauth';
   final FlutterAppAuth _appAuth = FlutterAppAuth();
 
