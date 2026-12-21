@@ -8,8 +8,9 @@ import '../youtube_music_service.dart';
 
 /// Account Sceriffo Music: registrazione diretta (nome, cognome,
 /// data di nascita ≥14 anni, username, email, password) e login.
-/// I login social (Google, Microsoft, Facebook, X, Instagram,
-/// LinkedIn) si attiveranno quando il backend avrà le credenziali.
+/// I login social (Google, Microsoft, Facebook, X, LinkedIn —
+/// tutti con OAuth2 pubblico e gratuito) si attiveranno quando il
+/// backend avrà le credenziali.
 /// Da qui si sincronizzano le playlist (nomi + brani) sul cloud.
 class AccountPage extends StatefulWidget {
   const AccountPage({super.key});
@@ -169,7 +170,6 @@ class _AccountPageState extends State<AccountPage> {
                 _SocialButton('Microsoft', Icons.window, () => _social('Microsoft')),
                 _SocialButton('Facebook', Icons.facebook, () => _social('Facebook')),
                 _SocialButton('X', Icons.close, () => _social('X')),
-                _SocialButton('Instagram', Icons.camera_alt, () => _social('Instagram')),
                 _SocialButton('LinkedIn', Icons.business, () => _social('LinkedIn')),
               ],
             ),
