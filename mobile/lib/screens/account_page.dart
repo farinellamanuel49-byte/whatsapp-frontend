@@ -88,6 +88,16 @@ class _AccountPageState extends State<AccountPage> {
     }
   }
 
+  Future<void> _loginMicrosoft() async {
+    final acct = context.read<AccountService>();
+    final ok = await acct.loginMicrosoft();
+    if (!mounted) return;
+    if (!ok && acct.error != null) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(acct.error!)));
+    }
+  }
+
   /// Login social via browser: apre il provider, il backend riporta
   /// l'esito via deep link sceriffo://auth (AccountService lo gestisce).
   Future<void> _social(String provider, String id) async {
@@ -185,7 +195,7 @@ class _AccountPageState extends State<AccountPage> {
               runSpacing: 8,
               children: [
                 _SocialButton('Google', Icons.g_mobiledata, _loginGoogle),
-                _SocialButton('Microsoft', Icons.window, () => _social('Microsoft', 'microsoft')),
+                _SocialButton('Microsoft', Icons.window, _loginMicrosoft),
                 _SocialButton('Facebook', Icons.facebook, () => _social('Facebook', 'facebook')),
                 _SocialButton('X', Icons.close, () => _social('X', 'x')),
                 _SocialButton('LinkedIn', Icons.business, () => _social('LinkedIn', 'linkedin')),

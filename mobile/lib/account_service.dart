@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:app_links/app_links.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter_appauth/flutter_appauth.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -30,6 +31,14 @@ class AccountService extends ChangeNotifier {
       defaultValue:
           '405846189224-r9b7dc6c7tsptai26em3rqfdfldgctqa.apps.googleusercontent.com');
   static bool _googleInit = false;
+
+  /// Azure AD app registration (public client). Client ID di
+  /// portal.azure.com → App registrations.
+  static const _msClientId = String.fromEnvironment(
+      'MICROSOFT_CLIENT_ID',
+      defaultValue: '');
+  static const _msRedirect = 'sceriffoauth://oauth';
+  final FlutterAppAuth _appAuth = FlutterAppAuth();
 
   String? _token;
   Map<String, dynamic>? _user;
@@ -249,6 +258,74 @@ class AccountService extends ChangeNotifier {
       final r = await _dio().post<Map<String, dynamic>>(
         '/api/account/oauth/google',
         data: {'idToken': idToken},
+      );
+      final data = r.data ?? {};
+      _token = data['token'] as String?;
+      _user = data['user'] as Map<String, dynamic>?;
+      final p = await SharedPreferences.getInstance();
+      await p.setString(_kToken, _token ?? '');
+      await p.setString(_kUser, jsonEncode(_user ?? {}));
+      return isLoggedIn;
+    } on DioException catch (e) {
+      final d = e.response?.data;
+      _error = d is Map && d['error'] != null
+          ? d['error'].toString()
+          : (e.message ?? 'Errore di rete');
+      return false;
+    } finally {
+      _busy = false;
+      notifyListeners();
+    }
+  }
+
+  /// Login Microsoft: OAuth2 + PKCE diretto con Azure AD
+  /// (public client, niente secret). L'app ottiene code+verifier e li
+  /// manda al backend che scambia il code e valida l'identità.
+  Future<bool> loginMicrosoft() async {
+    if (_msClientId.isEmpty) {
+      _error = 'Login Microsoft non configurato (manca client ID)';
+      notifyListeners();
+      return false;
+    }
+    late final AuthorizationResponse result;
+    try {
+      result = await _appAuth.authorize(
+        AuthorizationRequest(
+          _msClientId,
+          _msRedirect,
+          serviceConfiguration: AuthorizationServiceConfiguration(
+            authorizationEndpoint:
+                'https://login.microsoftonline.com/common/oauth2/v2.0/authorize',
+            tokenEndpoint:
+                'https://login.microsoftonline.com/common/oauth2/v2.0/token',
+          ),
+          issuer: 'https://login.microsoftonline.com/common/v2.0',
+          scopes: const ['openid', 'profile', 'email'],
+          promptValues: const ['select_account'],
+        ),
+      );
+    } on FlutterAppAuthUserCancelledException {
+      return false;
+    } catch (e) {
+      _error = 'Microsoft Sign-In: $e';
+      notifyListeners();
+      return false;
+    }
+    final code = result.authorizationCode;
+    final verifier = result.codeVerifier;
+    if (code == null || verifier == null) {
+      _error = 'Microsoft non ha restituito il codice';
+      notifyListeners();
+      return false;
+    }
+
+    _busy = true;
+    _error = null;
+    notifyListeners();
+    try {
+      final r = await _dio().post<Map<String, dynamic>>(
+        '/api/account/oauth/microsoft/exchange',
+        data: {'code': code, 'codeVerifier': verifier},
       );
       final data = r.data ?? {};
       _token = data['token'] as String?;

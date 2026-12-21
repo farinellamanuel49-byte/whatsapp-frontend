@@ -32,12 +32,10 @@ const GOOGLE_CLIENT_IDS = (process.env.GOOGLE_CLIENT_IDS ||
   .map((s) => s.trim())
   .filter(Boolean)
 
-// Microsoft (Azure AD app registration)
+// Microsoft (Azure AD app registration — public client, PKCE)
 const MS_CLIENT_ID = process.env.MICROSOFT_CLIENT_ID || ""
-const MS_CLIENT_SECRET = process.env.MICROSOFT_CLIENT_SECRET || ""
 const MS_TENANT = process.env.MICROSOFT_TENANT || "common"
-const MS_REDIRECT = process.env.MICROSOFT_REDIRECT_URI ||
-  "http://82.223.13.114/api/account/oauth/microsoft/callback"
+const MS_REDIRECT = process.env.MICROSOFT_REDIRECT_URI || "sceriffo://oauth"
 
 // State OAuth monouso (anti CSRF), in memoria.
 const oauthStates = new Map() // state -> scadenza ms
@@ -363,30 +361,18 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { token, user: publicUser(user) })
     }
 
-    // --- Microsoft (Azure AD): code flow gestito dal backend ---
-    if (p === "/api/account/oauth/microsoft/start" && req.method === "GET") {
-      if (!MS_CLIENT_ID || !MS_CLIENT_SECRET) {
+    // --- Microsoft (Azure AD): l'app fa OAuth2+PKCE da sola e ci
+    // manda code+verifier; qui scambiamo il code per i token
+    // (public client: niente secret) e validiamo l'identità ---
+    if (p === "/api/account/oauth/microsoft/exchange" && req.method === "POST") {
+      if (!MS_CLIENT_ID) {
         return sendJson(res, 501, { error: "Login Microsoft non configurato" })
       }
-      const state = newOAuthState()
-      const authUrl =
-        `https://login.microsoftonline.com/${MS_TENANT}/oauth2/v2.0/authorize` +
-        `?client_id=${encodeURIComponent(MS_CLIENT_ID)}` +
-        `&response_type=code&response_mode=query` +
-        `&redirect_uri=${encodeURIComponent(MS_REDIRECT)}` +
-        `&scope=${encodeURIComponent("openid profile email")}` +
-        `&state=${state}`
-      res.writeHead(302, { Location: authUrl })
-      return res.end()
-    }
-
-    if (p === "/api/account/oauth/microsoft/callback" && req.method === "GET") {
-      const errParam = url.searchParams.get("error")
-      if (errParam) return finishOAuth(res, null, errParam)
-      const code = url.searchParams.get("code")
-      const state = url.searchParams.get("state")
-      if (!code || !consumeOAuthState(state || "")) {
-        return finishOAuth(res, null, "sessione non valida")
+      const b = await readBody(req)
+      const code = String(b.code || "")
+      const verifier = String(b.codeVerifier || "")
+      if (!code || !verifier) {
+        return sendJson(res, 400, { error: "code o codeVerifier mancanti" })
       }
       try {
         const tokenResp = await fetch(
@@ -396,17 +382,20 @@ const server = http.createServer(async (req, res) => {
             headers: { "Content-Type": "application/x-www-form-urlencoded" },
             body: new URLSearchParams({
               client_id: MS_CLIENT_ID,
-              client_secret: MS_CLIENT_SECRET,
               code,
               redirect_uri: MS_REDIRECT,
               grant_type: "authorization_code",
+              code_verifier: verifier,
               scope: "openid profile email",
             }),
           },
         )
         const tokens = await tokenResp.json()
         if (!tokens.access_token) {
-          return finishOAuth(res, null, "token Microsoft non ottenuto")
+          return sendJson(res, 401, {
+            error: tokens.error_description ||
+              tokens.error || "token Microsoft non ottenuto",
+          })
         }
         const uiResp = await fetch("https://graph.microsoft.com/oidc/userinfo", {
           headers: { Authorization: `Bearer ${tokens.access_token}` },
@@ -416,7 +405,9 @@ const server = http.createServer(async (req, res) => {
         const email = String(
           info.email || info.preferred_username || `${sub}@outlook.local`,
         ).toLowerCase()
-        if (!sub || !email) return finishOAuth(res, null, "profilo Microsoft vuoto")
+        if (!sub || !email) {
+          return sendJson(res, 401, { error: "profilo Microsoft vuoto" })
+        }
         const name = String(info.name || "").trim()
         const parts = name.split(/\s+/)
         const user = findOrCreateOAuthUser({
@@ -426,9 +417,12 @@ const server = http.createServer(async (req, res) => {
           firstName: parts[0] || "",
           lastName: parts.slice(1).join(" "),
         })
-        return finishOAuth(res, user)
+        const token = crypto.randomBytes(32).toString("hex")
+        db.sessions[token] = { userId: user.id, createdAt: new Date().toISOString() }
+        save()
+        return sendJson(res, 200, { token, user: publicUser(user) })
       } catch (e) {
-        return finishOAuth(res, null, e.message || "errore Microsoft")
+        return sendJson(res, 500, { error: e.message || "errore Microsoft" })
       }
     }
 

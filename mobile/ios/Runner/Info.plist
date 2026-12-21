@@ -24,6 +24,7 @@
 			<key>CFBundleURLSchemes</key>
 			<array>
 				<string>sceriffo</string>
+				<string>sceriffoauth</string>
 			</array>
 		</dict>
 	</array>
