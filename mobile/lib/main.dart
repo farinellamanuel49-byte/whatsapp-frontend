@@ -70,13 +70,13 @@ Future<void> main() async {
       final err = ytMusic.lastError;
       showAppSnack(
         ok
-            ? 'YouTube Music: "${item.syncTerm}" aggiunto ai Mi piace'
-            : 'YouTube Music: sync fallita — ${err.isEmpty ? 'errore sconosciuto' : err}',
+            ? 'Sceriffo Music: "${item.syncTerm}" aggiunto ai Mi piace'
+            : 'Sceriffo Music: sync fallita — ${err.isEmpty ? 'errore sconosciuto' : err}',
         isError: !ok,
       );
     } else if (ytMusic.supported && !ytMusic.configured) {
       showAppSnack(
-        'YouTube Music: account Google non collegato (Impostazioni)',
+        'Sceriffo Music: account Google non collegato (Impostazioni)',
         isError: true,
       );
     }
@@ -110,7 +110,7 @@ class MusicDownloaderApp extends StatelessWidget {
   Widget build(BuildContext context) {
     final isIOS = Platform.isIOS;
     return MaterialApp(
-      title: 'Downloader Musicale',
+      title: 'Sceriffo Music',
       scaffoldMessengerKey: scaffoldMessengerKey,
       debugShowCheckedModeBanner: false,
       theme: ThemeData(

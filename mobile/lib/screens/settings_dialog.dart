@@ -96,7 +96,7 @@ class _SettingsDialogState extends State<_SettingsDialog> {
               const Divider(),
               const Align(
                 alignment: Alignment.centerLeft,
-                child: Text('YouTube Music',
+                child: Text('Sceriffo Music',
                     style: TextStyle(fontWeight: FontWeight.w600)),
               ),
               const SizedBox(height: 8),

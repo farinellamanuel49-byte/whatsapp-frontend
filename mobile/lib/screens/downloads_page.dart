@@ -88,7 +88,7 @@ class _DownloadsPageState extends State<DownloadsPage> {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
-          'YouTube Music: $ok brani aggiunti ai Mi piace'
+          'Sceriffo Music: $ok brani aggiunti ai Mi piace'
           '${queries.length - ok > 0 ? ' · ${queries.length - ok} non trovati' : ''}'
           '$err',
         ),
@@ -180,7 +180,7 @@ class _DownloadsPageState extends State<DownloadsPage> {
               child: Padding(
                 padding: const EdgeInsets.only(right: 8),
                 child: Text(
-                  '${ytMusic.syncedCount} su YT Music',
+                  '${ytMusic.syncedCount} su Sceriffo Music',
                   style: const TextStyle(fontSize: 12, color: Color(0xFF4FE3C0)),
                 ),
               ),
@@ -197,7 +197,7 @@ class _DownloadsPageState extends State<DownloadsPage> {
             ),
           if (ytMusic.supported && dm.items.any((e) => e.finished && e.audio))
             IconButton(
-              tooltip: 'Sincronizza con YouTube Music',
+              tooltip: 'Sincronizza con Sceriffo Music',
               icon: _syncingYT
                   ? const SizedBox(
                       width: 18,

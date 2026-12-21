@@ -82,11 +82,10 @@ class _SearchPageState extends State<SearchPage> {
     if (!mounted) return;
     setState(() => _streamPlayingId = null);
     if (!ok) {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        content: Text(yt.lastError.isEmpty
-            ? 'Stream non disponibile'
-            : yt.lastError),
-      ));
+      final err = player.playbackError ??
+          (yt.lastError.isEmpty ? 'Stream non disponibile' : yt.lastError);
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(err)));
     }
   }
 
@@ -134,7 +133,7 @@ class _SearchPageState extends State<SearchPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Downloader Musicale'),
+        title: const Text('Sceriffo Music'),
         actions: [
           IconButton(
             icon: const Icon(Icons.settings_outlined),
@@ -166,7 +165,7 @@ class _SearchPageState extends State<SearchPage> {
               ),
               if (context.watch<YouTubeMusicService>().supported)
                 _ModeChip(
-                  label: 'Stream YT Music',
+                  label: 'Stream Sceriffo Music',
                   selected: _streamMode,
                   onTap: () => setState(() {
                     _streamMode = true;
@@ -206,7 +205,7 @@ class _SearchPageState extends State<SearchPage> {
                       child: CircularProgressIndicator(strokeWidth: 2),
                     )
                   : const Icon(Icons.play_arrow),
-              label: const Text('Cerca su YouTube Music'),
+              label: const Text('Cerca su Sceriffo Music'),
             ),
             const SizedBox(height: 8),
             ..._streamResults.map((t) => Card(

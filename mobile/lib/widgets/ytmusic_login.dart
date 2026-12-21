@@ -50,7 +50,7 @@ class _YTMusicLoginDialogState extends State<_YTMusicLoginDialog> {
     return Dialog.fullscreen(
       child: Scaffold(
         appBar: AppBar(
-          title: const Text('Collega YouTube Music'),
+          title: const Text('Collega Sceriffo Music'),
           actions: [
             TextButton(
               onPressed: _checking ? null : _checkCookies,

@@ -201,7 +201,7 @@ class PlaylistDetailPage extends StatelessWidget {
         final t = playlist.ytTrackOf(id);
         out.add(_PlaylistEntry(
           storageId: id,
-          title: t?.title ?? 'Brano YT Music',
+          title: t?.title ?? 'Brano Sceriffo Music',
           subtitle: [
             if ((t?.artist ?? '').isNotEmpty) t!.artist,
             if ((t?.duration ?? '').isNotEmpty) t!.duration,
@@ -209,7 +209,7 @@ class PlaylistDetailPage extends StatelessWidget {
           ].join(' · '),
           thumb: t?.thumb ?? '',
           yt: t ??
-              YtTrack(videoId: vid, title: 'Brano YT Music'),
+              YtTrack(videoId: vid, title: 'Brano Sceriffo Music'),
         ));
       } else {
         final item = dm.items
@@ -267,11 +267,12 @@ class PlaylistDetailPage extends StatelessWidget {
         resolver: yt.streamUrl,
       );
       if (!ok && context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text(yt.lastError.isEmpty
-              ? 'Nessun brano riproducibile.'
-              : yt.lastError),
-        ));
+        final err = player.playbackError ??
+            (yt.lastError.isEmpty
+                ? 'Nessun brano riproducibile.'
+                : yt.lastError);
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(err)));
         return;
       }
     }
@@ -305,7 +306,7 @@ class PlaylistDetailPage extends StatelessWidget {
       body: entries.isEmpty
           ? Center(
               child: Text(
-                'Playlist vuota.\nAggiungi brani streaming dalle sezioni\nYouTube Music o download dalla scheda Download.',
+                'Playlist vuota.\nAggiungi brani streaming dalle sezioni\nSceriffo Music o download dalla scheda Download.',
                 textAlign: TextAlign.center,
                 style: const TextStyle(color: Colors.white54),
               ),

@@ -54,11 +54,10 @@ class _StreamHomePageState extends State<StreamHomePage> {
     if (!mounted) return;
     setState(() => _playingId = null);
     if (!ok) {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        content: Text(yt.lastError.isEmpty
-            ? 'Stream non disponibile'
-            : yt.lastError),
-      ));
+      final err = player.playbackError ??
+          (yt.lastError.isEmpty ? 'Stream non disponibile' : yt.lastError);
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(err)));
     }
   }
 
@@ -100,7 +99,7 @@ class _StreamHomePageState extends State<StreamHomePage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('YouTube Music'),
+        title: const Text('Sceriffo Music'),
         actions: [
           IconButton(
             icon: const Icon(Icons.favorite_border),
@@ -320,7 +319,6 @@ class _StreamSectionPageState extends State<StreamSectionPage> {
   List<YtTrack> _tracks = const [];
   bool _loading = true;
   String? _error;
-  String? _playingId;
 
   @override
   void initState() {
@@ -354,17 +352,14 @@ class _StreamSectionPageState extends State<StreamSectionPage> {
     final yt = context.read<YouTubeMusicService>();
     final player = context.read<PlayerService>();
     final i = _tracks.indexWhere((e) => e.videoId == t.videoId);
-    setState(() => _playingId = t.videoId);
     final ok = await player.playStreamQueue(
         _tracks, i < 0 ? 0 : i, yt.streamUrl);
     if (!mounted) return;
-    setState(() => _playingId = null);
     if (!ok) {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        content: Text(yt.lastError.isEmpty
-            ? 'Stream non disponibile'
-            : yt.lastError),
-      ));
+      final err = player.playbackError ??
+          (yt.lastError.isEmpty ? 'Stream non disponibile' : yt.lastError);
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(err)));
     }
   }
 

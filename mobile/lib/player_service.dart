@@ -5,11 +5,13 @@ import 'youtube_music_service.dart';
 
 /// Traccia pronta per la riproduzione: file locale oppure URL di streaming.
 class LocalTrack {
-  LocalTrack({required this.id, required this.title, this.filePath, this.uri});
+  LocalTrack({required this.id, required this.title, this.filePath, this.uri,
+      this.headers});
   final String id;
   final String title;
   final String? filePath;
   final String? uri;
+  final Map<String, String>? headers;
 
   bool get isRemote => uri != null;
 }
@@ -23,12 +25,14 @@ class QueueEntry {
     this.filePath,
     this.videoId,
     this.thumb = '',
+    this.headers,
   });
   final String id;
   final String title;
   final String? filePath;
   final String? videoId;
   final String thumb;
+  final Map<String, String>? headers;
 
   bool get isStream => videoId != null;
 }
@@ -74,7 +78,15 @@ class PlayerService extends ChangeNotifier {
         title: '${t.title} — ${t.artist}',
         videoId: t.videoId,
         thumb: t.thumb,
+        headers: _ytStreamHeaders,
       );
+
+  /// Header per gli URL googlevideo: stesso User-Agent del client
+  /// ANDROID usato per risolvere il flusso.
+  static const _ytStreamHeaders = {
+    'User-Agent':
+        'com.google.android.youtube/20.10.38 (Linux; U; Android 11) gzip',
+  };
 
   /// Riproduce in streaming una lista di brani YT Music con coda
   /// sequenziale. Ritorna true se la riproduzione è partita.
@@ -109,6 +121,7 @@ class PlayerService extends ChangeNotifier {
     }
     final e = queue[_streamIndex];
     final LocalTrack track;
+    playbackError = null;
     if (e.filePath != null) {
       track = LocalTrack(id: e.id, title: e.title, filePath: e.filePath);
     } else {
@@ -120,7 +133,11 @@ class PlayerService extends ChangeNotifier {
         // Brano non risolvibile: salta al successivo
         return _skipStreamForward();
       }
-      track = LocalTrack(id: e.id, title: e.title, uri: url);
+      track = LocalTrack(
+          id: e.id,
+          title: e.title,
+          uri: url,
+          headers: e.headers ?? _ytStreamHeaders);
     }
     // Con coda lazy la ripetizione "tutto" la gestisce _onStreamEnded:
     // just_audio deve restare in LoopMode.off altrimenti riavvia il
@@ -128,6 +145,9 @@ class PlayerService extends ChangeNotifier {
     await player.setLoopMode(
         repeatMode == RepeatMode.one ? LoopMode.one : LoopMode.off);
     await playQueue([track], fromStream: true);
+    // Se il caricamento è fallito (URL scaduto, 403, codec) salta
+    // al brano successivo invece di restare in silenzio.
+    if (playbackError != null) return _skipStreamForward();
     return true;
   }
 
@@ -165,6 +185,10 @@ class PlayerService extends ChangeNotifier {
   List<LocalTrack> queue = const [];
   int index = -1;
 
+  /// Ultimo errore di caricamento/riproduzione (PlayerException di
+  /// just_audio). Viene mostrato in UI quando lo stream non parte.
+  String? playbackError;
+
   RepeatMode repeatMode = RepeatMode.off;
   bool _shuffleEnabled = false;
 
@@ -186,20 +210,27 @@ class PlayerService extends ChangeNotifier {
       _streamIndex = -1;
       _streamResolver = null;
     }
+    playbackError = null;
     queue = List.of(tracks);
-    await player.setAudioSources(
-      tracks.map((t) => _sourceFor(t)).toList(),
-      initialIndex: start.clamp(0, tracks.length - 1),
-      initialPosition: Duration.zero,
-    );
-    index = start.clamp(0, tracks.length - 1);
-    notifyListeners();
-    await player.play();
+    try {
+      await player.setAudioSources(
+        tracks.map((t) => _sourceFor(t)).toList(),
+        initialIndex: start.clamp(0, tracks.length - 1),
+        initialPosition: Duration.zero,
+      );
+      index = start.clamp(0, tracks.length - 1);
+      notifyListeners();
+      await player.play();
+    } catch (e) {
+      playbackError = '$e';
+      notifyListeners();
+    }
   }
 
   AudioSource _sourceFor(LocalTrack t) {
     if (t.uri != null) {
-      return AudioSource.uri(Uri.parse(t.uri!), tag: t.id);
+      return AudioSource.uri(Uri.parse(t.uri!),
+          tag: t.id, headers: t.headers);
     }
     return AudioSource.file(t.filePath!, tag: t.id);
   }

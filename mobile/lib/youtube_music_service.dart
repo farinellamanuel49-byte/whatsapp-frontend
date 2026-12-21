@@ -404,7 +404,7 @@ class YouTubeMusicService extends ChangeNotifier {
   /// Cerca un brano nel catalogo YouTube Music e ritorna il videoId.
   Future<String?> searchSongId(String query) async {
     if (!configured) {
-      lastError = 'Account Google non collegato (Impostazioni → YouTube Music)';
+      lastError = 'Account Google non collegato (Impostazioni → Sceriffo Music)';
       return null;
     }
     final data = await _post('search', {'query': query}, label: 'Search');
@@ -417,7 +417,7 @@ class YouTubeMusicService extends ChangeNotifier {
   /// Cerca nel catalogo YT Music e ritorna una lista di brani.
   Future<List<YtTrack>> searchTracks(String query) async {
     if (!configured) {
-      lastError = 'Account Google non collegato (Impostazioni → YouTube Music)';
+      lastError = 'Account Google non collegato (Impostazioni → Sceriffo Music)';
       return const [];
     }
     final data = await _post('search', {'query': query}, label: 'Search');
@@ -724,7 +724,7 @@ class YouTubeMusicService extends ChangeNotifier {
   Future<bool> syncQuery(String query) async {
     if (!configured || query.trim().isEmpty) {
       if (!configured) {
-        lastError = 'Account Google non collegato (Impostazioni → YouTube Music)';
+        lastError = 'Account Google non collegato (Impostazioni → Sceriffo Music)';
       }
       return false;
     }
