@@ -35,7 +35,7 @@ const GOOGLE_CLIENT_IDS = (process.env.GOOGLE_CLIENT_IDS ||
 // Microsoft (Azure AD app registration — public client, PKCE)
 const MS_CLIENT_ID = process.env.MICROSOFT_CLIENT_ID || ""
 const MS_TENANT = process.env.MICROSOFT_TENANT || "common"
-const MS_REDIRECT = process.env.MICROSOFT_REDIRECT_URI || "sceriffo://oauth"
+const MS_REDIRECT = process.env.MICROSOFT_REDIRECT_URI || "sceriffoauth://oauth"
 
 // State OAuth monouso (anti CSRF), in memoria.
 const oauthStates = new Map() // state -> scadenza ms
