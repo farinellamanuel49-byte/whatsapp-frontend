@@ -11,7 +11,7 @@ import 'download_manager.dart';
 import 'playlist_service.dart';
 
 /// Account Sceriffo Music: registrazione/login diretto + sync
-/// playlist sul server (82.223.13.114/api/account). I login social
+/// playlist sul server (82.223.13.114/account). I login social
 /// (Google, Microsoft, Facebook, X, Instagram, LinkedIn) saranno
 /// attivi quando il backend avrà le credenziali OAuth configurate.
 class AccountService extends ChangeNotifier {
@@ -106,7 +106,7 @@ class AccountService extends ChangeNotifier {
     required String password,
     required String passwordConfirm,
   }) async {
-    final ok = await _call((dio) => dio.post('/api/account/register', data: {
+    final ok = await _call((dio) => dio.post('/account/register', data: {
           'firstName': firstName,
           'lastName': lastName,
           'birthDate': birthDate,
@@ -130,7 +130,7 @@ class AccountService extends ChangeNotifier {
     notifyListeners();
     try {
       final r = await _dio().post<Map<String, dynamic>>(
-        '/api/account/login',
+        '/account/login',
         data: {
           'usernameOrEmail': usernameOrEmail,
           'password': password,
@@ -194,7 +194,7 @@ class AccountService extends ChangeNotifier {
     notifyListeners();
     try {
       final r = await _dio().post<Map<String, dynamic>>(
-        '/api/account/oauth/google',
+        '/account/oauth/google',
         data: {'idToken': idToken},
       );
       final data = r.data ?? {};
@@ -262,7 +262,7 @@ class AccountService extends ChangeNotifier {
     notifyListeners();
     try {
       final r = await _dio().post<Map<String, dynamic>>(
-        '/api/account/oauth/microsoft/exchange',
+        '/account/oauth/microsoft/exchange',
         data: {'code': code, 'codeVerifier': verifier},
       );
       final data = r.data ?? {};
@@ -286,7 +286,7 @@ class AccountService extends ChangeNotifier {
 
   Future<void> logout() async {
     try {
-      await _dio().post('/api/account/logout', options: _auth);
+      await _dio().post('/account/logout', options: _auth);
     } catch (_) {}
     _token = null;
     _user = null;
@@ -339,7 +339,7 @@ class AccountService extends ChangeNotifier {
     notifyListeners();
     try {
       final r = await _dio().put<Map<String, dynamic>>(
-        '/api/account/playlists',
+        '/account/playlists',
         data: {'playlists': buildPayload(playlists, downloads)},
         options: _auth,
       );
@@ -365,7 +365,7 @@ class AccountService extends ChangeNotifier {
     notifyListeners();
     try {
       final r = await _dio().get<Map<String, dynamic>>(
-        '/api/account/playlists',
+        '/account/playlists',
         options: _auth,
       );
       final list = r.data?['playlists'];
