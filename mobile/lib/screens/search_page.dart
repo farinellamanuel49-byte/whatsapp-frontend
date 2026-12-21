@@ -74,20 +74,12 @@ class _SearchPageState extends State<SearchPage> {
   Future<void> _playStream(YtTrack track) async {
     final yt = context.read<YouTubeMusicService>();
     final player = context.read<PlayerService>();
+    final i = _streamResults.indexWhere((e) => e.videoId == track.videoId);
     setState(() => _streamPlayingId = track.videoId);
-    final url = await yt.streamUrl(track.videoId);
+    await player.playStreamQueue(
+        _streamResults, i < 0 ? 0 : i, yt.streamUrl);
     if (!mounted) return;
     setState(() => _streamPlayingId = null);
-    if (url == null) {
-      setState(() {
-        _message = yt.lastError.isNotEmpty
-            ? yt.lastError
-            : 'Stream non disponibile';
-        _messageError = true;
-      });
-      return;
-    }
-    await player.playStream(track.videoId, '${track.title} — ${track.artist}', url);
   }
 
   Future<void> _download() async {

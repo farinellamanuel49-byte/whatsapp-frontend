@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../download_manager.dart';
 import '../player_service.dart';
 import '../youtube_music_service.dart';
 
@@ -41,24 +42,36 @@ class _StreamHomePageState extends State<StreamHomePage> {
     });
   }
 
-  Future<void> _play(YtTrack t) async {
+  Future<void> _play(YtTrack t, List<YtTrack> sectionTracks) async {
     final yt = context.read<YouTubeMusicService>();
     final player = context.read<PlayerService>();
+    final tracks = sectionTracks.isEmpty ? [t] : sectionTracks;
+    final i = tracks.indexWhere((e) => e.videoId == t.videoId);
     setState(() => _playingId = t.videoId);
-    final url = await yt.streamUrl(t.videoId);
+    await player.playStreamQueue(
+        tracks, i < 0 ? 0 : i, yt.streamUrl);
     if (!mounted) return;
     setState(() => _playingId = null);
-    if (url == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(yt.lastError.isNotEmpty
-              ? yt.lastError
-              : 'Stream non disponibile'),
-        ),
-      );
-      return;
+  }
+
+  /// Download opzionale del brano (per l'ascolto offline).
+  Future<void> _downloadTrack(YtTrack t) async {
+    final dm = context.read<DownloadManager>();
+    final query = t.artist.isNotEmpty ? '${t.artist} - ${t.title}' : t.title;
+    try {
+      await dm.start(query: query, audio: true);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Download avviato: $query')),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Download fallito: $e')),
+        );
+      }
     }
-    await player.playStream(t.videoId, '${t.title} — ${t.artist}', url);
   }
 
   void _openSection(YtTile tile) {
@@ -120,6 +133,7 @@ class _StreamHomePageState extends State<StreamHomePage> {
                       playingId: _playingId,
                       onPlay: _play,
                       onTile: _openSection,
+                      onDownload: _downloadTrack,
                     ),
                   ),
                 ),
@@ -133,11 +147,13 @@ class _SectionView extends StatelessWidget {
     required this.playingId,
     required this.onPlay,
     required this.onTile,
+    required this.onDownload,
   });
   final YtSection section;
   final String? playingId;
-  final void Function(YtTrack) onPlay;
+  final void Function(YtTrack, List<YtTrack>) onPlay;
   final void Function(YtTile) onTile;
+  final void Function(YtTrack) onDownload;
 
   @override
   Widget build(BuildContext context) {
@@ -196,7 +212,12 @@ class _SectionView extends StatelessWidget {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),
-                onTap: () => onPlay(t),
+                trailing: IconButton(
+                  icon: const Icon(Icons.download_outlined, size: 20),
+                  tooltip: 'Scarica per offline',
+                  onPressed: () => onDownload(t),
+                ),
+                onTap: () => onPlay(t, section.tracks),
               )),
         const SizedBox(height: 8),
       ],
@@ -308,17 +329,32 @@ class _StreamSectionPageState extends State<StreamSectionPage> {
   Future<void> _play(YtTrack t) async {
     final yt = context.read<YouTubeMusicService>();
     final player = context.read<PlayerService>();
+    final i = _tracks.indexWhere((e) => e.videoId == t.videoId);
     setState(() => _playingId = t.videoId);
-    final url = await yt.streamUrl(t.videoId);
+    await player.playStreamQueue(
+        _tracks, i < 0 ? 0 : i, yt.streamUrl);
     if (!mounted) return;
     setState(() => _playingId = null);
-    if (url == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(yt.lastError.isNotEmpty ? yt.lastError : 'Stream non disponibile')),
-      );
-      return;
+  }
+
+  /// Download opzionale del brano (per l'ascolto offline).
+  Future<void> _download(YtTrack t) async {
+    final dm = context.read<DownloadManager>();
+    final query = t.artist.isNotEmpty ? '${t.artist} - ${t.title}' : t.title;
+    try {
+      await dm.start(query: query, audio: true);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Download avviato: $query')),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Download fallito: $e')),
+        );
+      }
     }
-    await player.playStream(t.videoId, '${t.title} — ${t.artist}', url);
   }
 
   @override
@@ -349,6 +385,11 @@ class _StreamSectionPageState extends State<StreamSectionPage> {
                         '${t.artist}${t.duration.isNotEmpty ? ' · ${t.duration}' : ''}',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
+                      ),
+                      trailing: IconButton(
+                        icon: const Icon(Icons.download_outlined, size: 20),
+                        tooltip: 'Scarica per offline',
+                        onPressed: () => _download(t),
                       ),
                       onTap: () => _play(t),
                     );
