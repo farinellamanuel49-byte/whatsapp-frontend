@@ -60,6 +60,9 @@ class YouTubeMusicService extends ChangeNotifier {
   static const _origin = 'https://music.youtube.com';
   static const _apiKey = 'AIzaSyC9XL3ZjWddXya6X74dJoCTL-WEYFDNX30';
   static const _clientVersion = '1.20260707.12.00';
+  // Client ANDROID per l'endpoint player: restituisce streamingData con
+  // URL audio diretti (WEB_REMIX risponde UNPLAYABLE).
+  static const _androidClientVersion = '20.10.38';
 
   String sapisid = '';
   int syncedCount = 0;
@@ -174,12 +177,16 @@ class YouTubeMusicService extends ChangeNotifier {
     return 'SAPISIDHASH ${ts}_$hash';
   }
 
-  Map<String, dynamic> _context() => {
+  Map<String, dynamic> _context(
+          {String? clientName, String? clientVersion}) =>
+      {
         'client': {
-          'clientName': 'WEB_REMIX',
-          'clientVersion': _clientVersion,
+          'clientName': clientName ?? 'WEB_REMIX',
+          'clientVersion': clientVersion ?? _clientVersion,
           'hl': 'it',
           'gl': 'IT',
+          if ((clientName ?? 'WEB_REMIX') == 'ANDROID')
+            'androidSdkVersion': 30,
         },
         'user': <String, dynamic>{},
       };
@@ -189,7 +196,10 @@ class YouTubeMusicService extends ChangeNotifier {
   /// (necessaria per le scritture che richiedono i cookie PSIDTS).
   Future<Map<String, dynamic>?> _post(
       String path, Map<String, dynamic> extra,
-      {String label = 'API'}) async {
+      {String label = 'API',
+      String? clientName,
+      String? clientVersion,
+      String? clientId}) async {
     if (!configured) {
       lastError = 'Account Google non collegato';
       return null;
@@ -202,9 +212,17 @@ class YouTubeMusicService extends ChangeNotifier {
       await p.setString(_kSapisid, sapisid);
     }
     lastError = '';
-    final direct = await _postDirect(path, extra, label: label);
+    final direct = await _postDirect(path, extra,
+        label: label,
+        clientName: clientName,
+        clientVersion: clientVersion,
+        clientId: clientId);
     if (direct != null) return direct;
-    final web = await _postWebview(path, extra, label: label);
+    final web = await _postWebview(path, extra,
+        label: label,
+        clientName: clientName,
+        clientVersion: clientVersion,
+        clientId: clientId);
     if (web != null) lastError = '';
     return web;
   }
@@ -214,10 +232,16 @@ class YouTubeMusicService extends ChangeNotifier {
   /// (like/playlist) di solito richiedono i cookie PSIDTS → webview.
   Future<Map<String, dynamic>?> _postDirect(
       String path, Map<String, dynamic> extra,
-      {String label = 'API'}) async {
+      {String label = 'API',
+      String? clientName,
+      String? clientVersion,
+      String? clientId}) async {
     try {
       await _ensureVisitorId();
-      final body = jsonEncode({'context': _context(), ...extra});
+      final body = jsonEncode({
+        'context': _context(clientName: clientName, clientVersion: clientVersion),
+        ...extra,
+      });
       final resp = await _dio.post<String>(
         '$_origin/youtubei/v1/$path',
         queryParameters: {'alt': 'json', 'key': _apiKey},
@@ -226,8 +250,9 @@ class YouTubeMusicService extends ChangeNotifier {
           headers: {
             'Content-Type': 'application/json',
             'Authorization': _authHeader(),
-            'X-Youtube-Client-Name': '67',
-            'X-Youtube-Client-Version': _clientVersion,
+            'X-Youtube-Client-Name': clientId ?? '67',
+            'X-Youtube-Client-Version':
+                clientVersion ?? _clientVersion,
             'X-Goog-AuthUser': '0',
             if (_visitorId.isNotEmpty) 'X-Goog-Visitor-Id': _visitorId,
             'Cookie': 'SAPISID=$sapisid; __Secure-3PAPISID=$sapisid',
@@ -287,11 +312,14 @@ class YouTubeMusicService extends ChangeNotifier {
   /// vengono allegati automaticamente dal browser context.
   Future<Map<String, dynamic>?> _postWebview(
       String path, Map<String, dynamic> extra,
-      {String label = 'API'}) async {
+      {String label = 'API',
+      String? clientName,
+      String? clientVersion,
+      String? clientId}) async {
     if (!await _ensurePage()) return null;
     final c = _controller!;
     final body = jsonEncode({
-      'context': _context(),
+      'context': _context(clientName: clientName, clientVersion: clientVersion),
       ...extra,
     });
     final url =
@@ -313,8 +341,8 @@ class YouTubeMusicService extends ChangeNotifier {
         headers: {
           'Content-Type': 'application/json',
           'Authorization': '$jsAuth',
-          'X-Youtube-Client-Name': '67',
-          'X-Youtube-Client-Version': '$_clientVersion',
+          'X-Youtube-Client-Name': '${clientId ?? '67'}',
+          'X-Youtube-Client-Version': '${clientVersion ?? _clientVersion}',
           'X-Goog-AuthUser': '0',
           $visitorHeader
         },
@@ -407,7 +435,10 @@ class YouTubeMusicService extends ChangeNotifier {
     }
     final data = await _post('player',
         {'videoId': videoId, 'contentCheckOk': true, 'racyCheckOk': true},
-        label: 'Player');
+        label: 'Player',
+        clientName: 'ANDROID',
+        clientVersion: _androidClientVersion,
+        clientId: '3');
     if (data == null) return null;
     return _pickAudioUrl(data);
   }
