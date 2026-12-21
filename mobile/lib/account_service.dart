@@ -1,12 +1,10 @@
 import 'dart:convert';
 
-import 'package:app_links/app_links.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_appauth/flutter_appauth.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import 'config.dart';
 import 'download_manager.dart';
@@ -40,13 +38,6 @@ class AccountService extends ChangeNotifier {
   static const _msRedirect = 'sceriffoauth://oauth';
   final FlutterAppAuth _appAuth = FlutterAppAuth();
 
-  /// Meta app (developers.facebook.com). App ID è pubblico, la secret
-  /// resta solo sul backend.
-  static const _fbAppId = String.fromEnvironment(
-      'FACEBOOK_APP_ID', defaultValue: '');
-  static const _fbRedirect =
-      'https://farinellamanuel49-byte.github.io/whatsapp-frontend/fb-callback.html';
-
   String? _token;
   Map<String, dynamic>? _user;
   bool _busy = false;
@@ -72,66 +63,6 @@ class AccountService extends ChangeNotifier {
         _user = jsonDecode(raw) as Map<String, dynamic>;
       } catch (_) {}
     }
-    notifyListeners();
-
-    // Deep link di ritorno dai login OAuth social:
-    // il backend risponde sceriffo://auth?token=...&user={...}
-    final appLinks = AppLinks();
-    appLinks.uriLinkStream.listen(_handleAuthLink);
-    final initial = await appLinks.getInitialLink();
-    if (initial != null) _handleAuthLink(initial);
-  }
-
-  /// Login social via browser (Microsoft, Facebook, X, LinkedIn):
-  /// apre /api/account/oauth/<provider>/start sul backend, che
-  /// reindirizza al provider; al ritorno il backend ci rimanda qui
-  /// con sceriffo://auth?token=... Il token arriva via deep link.
-  Future<bool> loginWithProvider(String provider) async {
-    final url = Uri.parse(
-        '${_settings.baseUrl}/api/account/oauth/$provider/start');
-    try {
-      final ok = await launchUrl(url,
-          mode: LaunchMode.externalApplication);
-      if (!ok) {
-        _error = 'Impossibile aprire il browser';
-        notifyListeners();
-        return false;
-      }
-      return true;
-    } catch (e) {
-      _error = 'Login $provider: $e';
-      notifyListeners();
-      return false;
-    }
-  }
-
-  void _handleAuthLink(Uri uri) {
-    if (uri.scheme != 'sceriffo' || uri.host != 'auth') return;
-    final token = uri.queryParameters['token'];
-    if (token == null || token.isEmpty) {
-      final err = uri.queryParameters['error'];
-      if (err != null && err.isNotEmpty) {
-        _error = 'Login social fallito: $err';
-        notifyListeners();
-      }
-      return;
-    }
-    try {
-      final userRaw = uri.queryParameters['user'];
-      _token = token;
-      _user = userRaw != null
-          ? jsonDecode(Uri.decodeComponent(userRaw)) as Map<String, dynamic>
-          : {};
-    } catch (_) {
-      _error = 'Login social: risposta non valida';
-      notifyListeners();
-      return;
-    }
-    SharedPreferences.getInstance().then((p) async {
-      await p.setString(_kToken, _token!);
-      await p.setString(_kUser, jsonEncode(_user));
-    });
-    _error = null;
     notifyListeners();
   }
 
@@ -332,74 +263,6 @@ class AccountService extends ChangeNotifier {
     try {
       final r = await _dio().post<Map<String, dynamic>>(
         '/api/account/oauth/microsoft/exchange',
-        data: {'code': code, 'codeVerifier': verifier},
-      );
-      final data = r.data ?? {};
-      _token = data['token'] as String?;
-      _user = data['user'] as Map<String, dynamic>?;
-      final p = await SharedPreferences.getInstance();
-      await p.setString(_kToken, _token ?? '');
-      await p.setString(_kUser, jsonEncode(_user ?? {}));
-      return isLoggedIn;
-    } on DioException catch (e) {
-      final d = e.response?.data;
-      _error = d is Map && d['error'] != null
-          ? d['error'].toString()
-          : (e.message ?? 'Errore di rete');
-      return false;
-    } finally {
-      _busy = false;
-      notifyListeners();
-    }
-  }
-
-  /// Login Facebook: dialog OAuth di Meta nel browser. Il redirect
-  /// deve essere HTTPS quindi passa dalla pagina bounce su GitHub
-  /// Pages che riporta a sceriffoauth://oauth; il backend scambia il
-  /// code con App Secret e legge il profilo Graph.
-  Future<bool> loginFacebook() async {
-    if (_fbAppId.isEmpty) {
-      _error = 'Login Facebook non configurato (manca app ID)';
-      notifyListeners();
-      return false;
-    }
-    late final AuthorizationResponse result;
-    try {
-      result = await _appAuth.authorize(
-        AuthorizationRequest(
-          _fbAppId,
-          _fbRedirect,
-          serviceConfiguration: AuthorizationServiceConfiguration(
-            authorizationEndpoint:
-                'https://www.facebook.com/v21.0/dialog/oauth',
-            // Mai usato: lo scambio code→token lo fa il backend.
-            tokenEndpoint:
-                'https://graph.facebook.com/v21.0/oauth/access_token',
-          ),
-          scopes: const ['public_profile', 'email'],
-        ),
-      );
-    } on FlutterAppAuthUserCancelledException {
-      return false;
-    } catch (e) {
-      _error = 'Facebook Sign-In: $e';
-      notifyListeners();
-      return false;
-    }
-    final code = result.authorizationCode;
-    final verifier = result.codeVerifier;
-    if (code == null) {
-      _error = 'Facebook non ha restituito il codice';
-      notifyListeners();
-      return false;
-    }
-
-    _busy = true;
-    _error = null;
-    notifyListeners();
-    try {
-      final r = await _dio().post<Map<String, dynamic>>(
-        '/api/account/oauth/facebook/exchange',
         data: {'code': code, 'codeVerifier': verifier},
       );
       final data = r.data ?? {};
