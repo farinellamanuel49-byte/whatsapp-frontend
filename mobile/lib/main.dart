@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import 'account_service.dart';
 import 'api_client.dart';
 import 'config.dart';
 import 'download_manager.dart';
@@ -44,6 +45,7 @@ Future<void> main() async {
   final ytMusic = YouTubeMusicService();
   final sync = SyncService(settings);
   final lora = LoraService(sync);
+  final account = AccountService(settings);
 
   // A fine download: upload al Pi (se configurato), poi sync store
   // musicali (YouTube Music Android / Apple Music iOS).
@@ -85,6 +87,7 @@ Future<void> main() async {
   await downloads.init();
   await playlists.init();
   await ytMusic.load();
+  await account.init();
 
   runApp(
     MultiProvider(
@@ -96,6 +99,7 @@ Future<void> main() async {
         ChangeNotifierProvider.value(value: ytMusic),
         ChangeNotifierProvider.value(value: sync),
         ChangeNotifierProvider.value(value: lora),
+        ChangeNotifierProvider.value(value: account),
         ChangeNotifierProvider(create: (_) => PlayerService()),
       ],
       child: const MusicDownloaderApp(),

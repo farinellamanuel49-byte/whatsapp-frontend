@@ -143,6 +143,34 @@ class PlaylistService extends ChangeNotifier {
     _persist();
   }
 
+  /// Importa una playlist dal cloud (Account Sceriffo Music):
+  /// upsert per id, sostituisce le voci streaming con quelle cloud
+  /// e mantiene i download locali esistenti.
+  Playlist importCloudPlaylist(
+      String id, String name, List<YtTrack> ytTracks) {
+    var p = playlists.where((e) => e.id == id).firstOrNull;
+    final isNew = p == null;
+    p ??= Playlist(id: id, name: name.isEmpty ? 'Playlist' : name);
+    if (isNew) playlists.add(p);
+    p.name = name.isEmpty ? p.name : name;
+    p.trackIds.removeWhere(Playlist.isStreamId);
+    p.ytMeta.clear();
+    for (final t in ytTracks) {
+      final sid = Playlist.streamId(t.videoId);
+      if (p.trackIds.contains(sid)) continue;
+      p.trackIds.add(sid);
+      p.ytMeta[t.videoId] = {
+        'title': t.title,
+        'artist': t.artist,
+        'duration': t.duration,
+        'thumb': t.thumb,
+      };
+    }
+    notifyListeners();
+    _persist();
+    return p;
+  }
+
   /// Vero se il brano (download o streaming) è in almeno una playlist.
   bool containsEntry(String trackId) =>
       playlists.any((p) => p.trackIds.contains(trackId));

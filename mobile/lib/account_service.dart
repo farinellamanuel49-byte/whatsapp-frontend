@@ -1,0 +1,237 @@
+import 'dart:convert';
+
+import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'config.dart';
+import 'download_manager.dart';
+import 'playlist_service.dart';
+
+/// Account Sceriffo Music: registrazione/login diretto + sync
+/// playlist sul server (82.223.13.114/api/account). I login social
+/// (Google, Microsoft, Facebook, X, Instagram, LinkedIn) saranno
+/// attivi quando il backend avrà le credenziali OAuth configurate.
+class AccountService extends ChangeNotifier {
+  AccountService(this._settings);
+
+  final Settings _settings;
+  static const _kToken = 'sceriffo_account_token';
+  static const _kUser = 'sceriffo_account_user';
+
+  String? _token;
+  Map<String, dynamic>? _user;
+  bool _busy = false;
+  String? _error;
+
+  bool get isLoggedIn => _token != null && _user != null;
+  bool get busy => _busy;
+  String? get error => _error;
+  Map<String, dynamic>? get user => _user;
+  String get displayName {
+    final u = _user;
+    if (u == null) return '';
+    final fn = '${u['firstName'] ?? ''} ${u['lastName'] ?? ''}'.trim();
+    return fn.isNotEmpty ? fn : '${u['username'] ?? ''}';
+  }
+
+  Future<void> init() async {
+    final p = await SharedPreferences.getInstance();
+    _token = p.getString(_kToken);
+    final raw = p.getString(_kUser);
+    if (raw != null) {
+      try {
+        _user = jsonDecode(raw) as Map<String, dynamic>;
+      } catch (_) {}
+    }
+    notifyListeners();
+  }
+
+  Dio _dio() => Dio(BaseOptions(
+        baseUrl: _settings.baseUrl,
+        connectTimeout: const Duration(seconds: 15),
+        receiveTimeout: const Duration(seconds: 30),
+      ));
+
+  Options? get _auth =>
+      _token == null ? null : Options(headers: {'Authorization': 'Bearer $_token'});
+
+  Future<bool> _call(Future<Response> Function(Dio dio) fn) async {
+    _busy = true;
+    _error = null;
+    notifyListeners();
+    try {
+      await fn(_dio());
+      return true;
+    } on DioException catch (e) {
+      final data = e.response?.data;
+      _error = data is Map && data['error'] != null
+          ? data['error'].toString()
+          : (e.message ?? 'Errore di rete');
+      return false;
+    } catch (e) {
+      _error = e.toString();
+      return false;
+    } finally {
+      _busy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<bool> register({
+    required String firstName,
+    required String lastName,
+    required String birthDate,
+    required String username,
+    required String email,
+    required String password,
+    required String passwordConfirm,
+  }) async {
+    final ok = await _call((dio) => dio.post('/api/account/register', data: {
+          'firstName': firstName,
+          'lastName': lastName,
+          'birthDate': birthDate,
+          'username': username,
+          'email': email,
+          'password': password,
+          'passwordConfirm': passwordConfirm,
+        }));
+    if (!ok) return false;
+    // La risposta è già stata consumata da _call? No: _call non ritorna
+    // i dati. Rifaccio la login per ottenere token+user.
+    return login(usernameOrEmail: username, password: password);
+  }
+
+  Future<bool> login({
+    required String usernameOrEmail,
+    required String password,
+  }) async {
+    _busy = true;
+    _error = null;
+    notifyListeners();
+    try {
+      final r = await _dio().post<Map<String, dynamic>>(
+        '/api/account/login',
+        data: {
+          'usernameOrEmail': usernameOrEmail,
+          'password': password,
+        },
+      );
+      final data = r.data ?? {};
+      _token = data['token'] as String?;
+      _user = data['user'] as Map<String, dynamic>?;
+      final p = await SharedPreferences.getInstance();
+      await p.setString(_kToken, _token ?? '');
+      await p.setString(_kUser, jsonEncode(_user ?? {}));
+      return isLoggedIn;
+    } on DioException catch (e) {
+      final d = e.response?.data;
+      _error = d is Map && d['error'] != null
+          ? d['error'].toString()
+          : (e.message ?? 'Errore di rete');
+      return false;
+    } finally {
+      _busy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> logout() async {
+    try {
+      await _dio().post('/api/account/logout', options: _auth);
+    } catch (_) {}
+    _token = null;
+    _user = null;
+    final p = await SharedPreferences.getInstance();
+    await p.remove(_kToken);
+    await p.remove(_kUser);
+    notifyListeners();
+  }
+
+  // ---------- Sync playlist ----------
+
+  /// Serializza le playlist locali in payload cloud:
+  /// voci streaming complete + voci download come riferimento testuale.
+  List<Map<String, dynamic>> buildPayload(
+      List<Playlist> playlists, List<DownloadItem> downloads) {
+    final byId = {for (final d in downloads) d.id: d};
+    return playlists.map((p) {
+      final entries = <Map<String, dynamic>>[];
+      for (final id in p.trackIds) {
+        final vid = Playlist.videoIdOf(id);
+        if (vid != null) {
+          final t = p.ytTrackOf(id);
+          entries.add({
+            'type': 'yt',
+            'videoId': vid,
+            'title': t?.title ?? '',
+            'artist': t?.artist ?? '',
+            'duration': t?.duration ?? '',
+            'thumb': t?.thumb ?? '',
+          });
+        } else {
+          final d = byId[id];
+          entries.add({
+            'type': 'local',
+            'title': d?.fileName ?? d?.label ?? id,
+            'artist': d?.label ?? '',
+          });
+        }
+      }
+      return {'id': p.id, 'name': p.name, 'entries': entries};
+    }).toList();
+  }
+
+  /// Upload di tutte le playlist sul server.
+  Future<String?> syncUpload(
+      List<Playlist> playlists, List<DownloadItem> downloads) async {
+    if (!isLoggedIn) return 'Account non collegato';
+    _busy = true;
+    _error = null;
+    notifyListeners();
+    try {
+      final r = await _dio().put<Map<String, dynamic>>(
+        '/api/account/playlists',
+        data: {'playlists': buildPayload(playlists, downloads)},
+        options: _auth,
+      );
+      final n = (r.data?['count'] as num?)?.toInt() ?? playlists.length;
+      return 'Caricate $n playlist sul cloud';
+    } on DioException catch (e) {
+      final d = e.response?.data;
+      return d is Map && d['error'] != null
+          ? d['error'].toString()
+          : (e.message ?? 'Errore di rete');
+    } finally {
+      _busy = false;
+      notifyListeners();
+    }
+  }
+
+  /// Download delle playlist dal server. Ritorna le playlist cloud;
+  /// l'importazione vera e propria la fa la UI (serve PlaylistService).
+  Future<List<Map<String, dynamic>>?> syncDownload() async {
+    if (!isLoggedIn) return null;
+    _busy = true;
+    _error = null;
+    notifyListeners();
+    try {
+      final r = await _dio().get<Map<String, dynamic>>(
+        '/api/account/playlists',
+        options: _auth,
+      );
+      final list = r.data?['playlists'];
+      if (list is! List) return const [];
+      return list.cast<Map<String, dynamic>>();
+    } on DioException catch (e) {
+      final d = e.response?.data;
+      _error = d is Map && d['error'] != null
+          ? d['error'].toString()
+          : (e.message ?? 'Errore di rete');
+      return null;
+    } finally {
+      _busy = false;
+      notifyListeners();
+    }
+  }
+}

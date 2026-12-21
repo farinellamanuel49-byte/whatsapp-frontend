@@ -3,7 +3,9 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../account_service.dart';
 import '../config.dart';
+import '../screens/account_page.dart';
 import '../widgets/ytmusic_login.dart';
 import '../youtube_music_service.dart';
 
@@ -75,6 +77,25 @@ class _SettingsDialogState extends State<_SettingsDialog> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.person_outline,
+                  color: Color(0xFF4FE3C0)),
+              title: const Text('Account Sceriffo Music',
+                  style: TextStyle(fontWeight: FontWeight.w600)),
+              subtitle: const Text('Login e sincronizzazione playlist'),
+              trailing: context.watch<AccountService>().isLoggedIn
+                  ? const Icon(Icons.check_circle,
+                      color: Colors.greenAccent, size: 20)
+                  : null,
+              onTap: () {
+                Navigator.of(context).pop();
+                Navigator.of(context, rootNavigator: true).push(
+                  MaterialPageRoute(builder: (_) => const AccountPage()),
+                );
+              },
+            ),
+            const Divider(),
             TextField(
               controller: _baseUrl,
               decoration: const InputDecoration(
