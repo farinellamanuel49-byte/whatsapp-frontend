@@ -33,7 +33,8 @@ const GOOGLE_CLIENT_IDS = (process.env.GOOGLE_CLIENT_IDS ||
   .filter(Boolean)
 
 // Microsoft (Azure AD app registration — public client, PKCE)
-const MS_CLIENT_ID = process.env.MICROSOFT_CLIENT_ID || ""
+const MS_CLIENT_ID = process.env.MICROSOFT_CLIENT_ID ||
+  "3f82ebec-6a9b-413c-bb14-d694167f4a8e"
 const MS_TENANT = process.env.MICROSOFT_TENANT || "common"
 const MS_REDIRECT = process.env.MICROSOFT_REDIRECT_URI || "sceriffoauth://oauth"
 
