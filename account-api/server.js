@@ -37,6 +37,12 @@ const MS_CLIENT_ID = process.env.MICROSOFT_CLIENT_ID || ""
 const MS_TENANT = process.env.MICROSOFT_TENANT || "common"
 const MS_REDIRECT = process.env.MICROSOFT_REDIRECT_URI || "sceriffoauth://oauth"
 
+// Facebook (Meta app — serve App Secret, solo backend)
+const FB_APP_ID = process.env.FACEBOOK_APP_ID || ""
+const FB_APP_SECRET = process.env.FACEBOOK_APP_SECRET || ""
+const FB_REDIRECT = process.env.FACEBOOK_REDIRECT_URI ||
+  "https://farinellamanuel49-byte.github.io/whatsapp-frontend/fb-callback.html"
+
 // State OAuth monouso (anti CSRF), in memoria.
 const oauthStates = new Map() // state -> scadenza ms
 
@@ -423,6 +429,65 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 200, { token, user: publicUser(user) })
       } catch (e) {
         return sendJson(res, 500, { error: e.message || "errore Microsoft" })
+      }
+    }
+
+    // --- Facebook: l'app fa OAuth2 via browser (redirect su pagina
+    // bounce HTTPS di GitHub Pages che rinvia a sceriffoauth://oauth)
+    // e ci manda il code; qui scambiamo code→token con App Secret e
+    // leggiamo il profilo da Graph API ---
+    if (p === "/api/account/oauth/facebook/exchange" && req.method === "POST") {
+      if (!FB_APP_ID || !FB_APP_SECRET) {
+        return sendJson(res, 501, { error: "Login Facebook non configurato" })
+      }
+      const b = await readBody(req)
+      const code = String(b.code || "")
+      const verifier = String(b.codeVerifier || "")
+      if (!code) {
+        return sendJson(res, 400, { error: "code mancante" })
+      }
+      try {
+        const tokenUrl = new URL(
+          "https://graph.facebook.com/v21.0/oauth/access_token")
+        tokenUrl.searchParams.set("client_id", FB_APP_ID)
+        tokenUrl.searchParams.set("client_secret", FB_APP_SECRET)
+        tokenUrl.searchParams.set("redirect_uri", FB_REDIRECT)
+        tokenUrl.searchParams.set("code", code)
+        if (verifier) tokenUrl.searchParams.set("code_verifier", verifier)
+        const tokenResp = await fetch(tokenUrl)
+        const tokens = await tokenResp.json()
+        if (!tokens.access_token) {
+          return sendJson(res, 401, {
+            error: tokens.error?.message ||
+              tokens.error_description || "token Facebook non ottenuto",
+          })
+        }
+        const meUrl = new URL("https://graph.facebook.com/v21.0/me")
+        meUrl.searchParams.set("fields", "id,name,email")
+        meUrl.searchParams.set("access_token", tokens.access_token)
+        const meResp = await fetch(meUrl)
+        const info = await meResp.json()
+        const sub = String(info.id || "")
+        const email = String(info.email || "").toLowerCase() ||
+          `${sub}@facebook.local`
+        if (!sub) {
+          return sendJson(res, 401, { error: "profilo Facebook vuoto" })
+        }
+        const name = String(info.name || "").trim()
+        const parts = name.split(/\s+/)
+        const user = findOrCreateOAuthUser({
+          provider: "facebook",
+          sub,
+          email,
+          firstName: parts[0] || "",
+          lastName: parts.slice(1).join(" "),
+        })
+        const token = crypto.randomBytes(32).toString("hex")
+        db.sessions[token] = { userId: user.id, createdAt: new Date().toISOString() }
+        save()
+        return sendJson(res, 200, { token, user: publicUser(user) })
+      } catch (e) {
+        return sendJson(res, 500, { error: e.message || "errore Facebook" })
       }
     }
 

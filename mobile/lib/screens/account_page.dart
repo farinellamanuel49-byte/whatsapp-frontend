@@ -123,6 +123,16 @@ class _AccountPageState extends State<AccountPage> {
     }
   }
 
+  Future<void> _loginFacebook() async {
+    final acct = context.read<AccountService>();
+    final ok = await acct.loginFacebook();
+    if (!mounted) return;
+    if (!ok && acct.error != null) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(acct.error!)));
+    }
+  }
+
   Future<void> _syncUpload() async {
     final acct = context.read<AccountService>();
     final ps = context.read<PlaylistService>();
@@ -196,7 +206,7 @@ class _AccountPageState extends State<AccountPage> {
               children: [
                 _SocialButton('Google', Icons.g_mobiledata, _loginGoogle),
                 _SocialButton('Microsoft', Icons.window, _loginMicrosoft),
-                _SocialButton('Facebook', Icons.facebook, () => _social('Facebook', 'facebook')),
+                _SocialButton('Facebook', Icons.facebook, _loginFacebook),
                 _SocialButton('X', Icons.close, () => _social('X', 'x')),
                 _SocialButton('LinkedIn', Icons.business, () => _social('LinkedIn', 'linkedin')),
               ],

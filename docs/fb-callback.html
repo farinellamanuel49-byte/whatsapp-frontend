@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sceriffo Music — Accesso</title>
+<style>
+  body { background:#0f1420; color:#e8e8e8; font-family:system-ui,sans-serif;
+         display:flex; align-items:center; justify-content:center; min-height:100vh; margin:0; }
+  .box { text-align:center; max-width:320px; padding:24px; }
+  a { color:#ffd166; }
+</style>
+</head>
+<body>
+<div class="box">
+  <h2>Sceriffo Music</h2>
+  <p>Ti stiamo rimandando all'app…</p>
+  <p><a id="open" href="#">Tocca qui se non si apre automaticamente</a></p>
+</div>
+<script>
+// Facebook richiede redirect HTTPS: questa pagina riceve code+state
+// e li rinvia all'app via custom scheme.
+var target = 'sceriffoauth://oauth' + window.location.search;
+document.getElementById('open').href = target;
+window.location.replace(target);
+</script>
+</body>
+</html>

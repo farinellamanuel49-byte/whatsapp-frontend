@@ -40,6 +40,13 @@ class AccountService extends ChangeNotifier {
   static const _msRedirect = 'sceriffoauth://oauth';
   final FlutterAppAuth _appAuth = FlutterAppAuth();
 
+  /// Meta app (developers.facebook.com). App ID è pubblico, la secret
+  /// resta solo sul backend.
+  static const _fbAppId = String.fromEnvironment(
+      'FACEBOOK_APP_ID', defaultValue: '');
+  static const _fbRedirect =
+      'https://farinellamanuel49-byte.github.io/whatsapp-frontend/fb-callback.html';
+
   String? _token;
   Map<String, dynamic>? _user;
   bool _busy = false;
@@ -325,6 +332,74 @@ class AccountService extends ChangeNotifier {
     try {
       final r = await _dio().post<Map<String, dynamic>>(
         '/api/account/oauth/microsoft/exchange',
+        data: {'code': code, 'codeVerifier': verifier},
+      );
+      final data = r.data ?? {};
+      _token = data['token'] as String?;
+      _user = data['user'] as Map<String, dynamic>?;
+      final p = await SharedPreferences.getInstance();
+      await p.setString(_kToken, _token ?? '');
+      await p.setString(_kUser, jsonEncode(_user ?? {}));
+      return isLoggedIn;
+    } on DioException catch (e) {
+      final d = e.response?.data;
+      _error = d is Map && d['error'] != null
+          ? d['error'].toString()
+          : (e.message ?? 'Errore di rete');
+      return false;
+    } finally {
+      _busy = false;
+      notifyListeners();
+    }
+  }
+
+  /// Login Facebook: dialog OAuth di Meta nel browser. Il redirect
+  /// deve essere HTTPS quindi passa dalla pagina bounce su GitHub
+  /// Pages che riporta a sceriffoauth://oauth; il backend scambia il
+  /// code con App Secret e legge il profilo Graph.
+  Future<bool> loginFacebook() async {
+    if (_fbAppId.isEmpty) {
+      _error = 'Login Facebook non configurato (manca app ID)';
+      notifyListeners();
+      return false;
+    }
+    late final AuthorizationResponse result;
+    try {
+      result = await _appAuth.authorize(
+        AuthorizationRequest(
+          _fbAppId,
+          _fbRedirect,
+          serviceConfiguration: AuthorizationServiceConfiguration(
+            authorizationEndpoint:
+                'https://www.facebook.com/v21.0/dialog/oauth',
+            // Mai usato: lo scambio code→token lo fa il backend.
+            tokenEndpoint:
+                'https://graph.facebook.com/v21.0/oauth/access_token',
+          ),
+          scopes: const ['public_profile', 'email'],
+        ),
+      );
+    } on FlutterAppAuthUserCancelledException {
+      return false;
+    } catch (e) {
+      _error = 'Facebook Sign-In: $e';
+      notifyListeners();
+      return false;
+    }
+    final code = result.authorizationCode;
+    final verifier = result.codeVerifier;
+    if (code == null) {
+      _error = 'Facebook non ha restituito il codice';
+      notifyListeners();
+      return false;
+    }
+
+    _busy = true;
+    _error = null;
+    notifyListeners();
+    try {
+      final r = await _dio().post<Map<String, dynamic>>(
+        '/api/account/oauth/facebook/exchange',
         data: {'code': code, 'codeVerifier': verifier},
       );
       final data = r.data ?? {};
