@@ -11,9 +11,8 @@ import 'download_manager.dart';
 import 'playlist_service.dart';
 
 /// Account Sceriffo Music: registrazione/login diretto + sync
-/// playlist sul server (82.223.13.114/account). I login social
-/// (Google, Microsoft, Facebook, X, Instagram, LinkedIn) saranno
-/// attivi quando il backend avrà le credenziali OAuth configurate.
+/// playlist sul server (82.223.13.114:8090/account). Login social
+/// attivi: Google e Microsoft.
 class AccountService extends ChangeNotifier {
   AccountService(this._settings);
 
@@ -56,13 +55,18 @@ class AccountService extends ChangeNotifier {
 
   Future<void> init() async {
     final p = await SharedPreferences.getInstance();
-    _token = p.getString(_kToken);
+    final token = p.getString(_kToken);
+    _token = (token == null || token.isEmpty) ? null : token;
     final raw = p.getString(_kUser);
     if (raw != null) {
       try {
-        _user = jsonDecode(raw) as Map<String, dynamic>;
+        final u = jsonDecode(raw);
+        _user = (u is Map && u.isNotEmpty)
+            ? Map<String, dynamic>.from(u)
+            : null;
       } catch (_) {}
     }
+    if (_token == null) _user = null;
     notifyListeners();
   }
 
