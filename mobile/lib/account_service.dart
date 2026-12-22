@@ -66,11 +66,20 @@ class AccountService extends ChangeNotifier {
     notifyListeners();
   }
 
-  Dio _dio() => Dio(BaseOptions(
-        baseUrl: _settings.baseUrl,
-        connectTimeout: const Duration(seconds: 15),
-        receiveTimeout: const Duration(seconds: 30),
-      ));
+  /// L'account API gira come processo Node standalone sulla porta
+  /// 8090 dello stesso host dell'API download (baseUrl senza porta).
+  Dio _dio() {
+    final base = _settings.baseUrl;
+    final uri = Uri.tryParse(base);
+    final accountBase = (uri != null && uri.hasScheme)
+        ? uri.replace(port: 8090).toString()
+        : '$base:8090';
+    return Dio(BaseOptions(
+      baseUrl: accountBase,
+      connectTimeout: const Duration(seconds: 15),
+      receiveTimeout: const Duration(seconds: 30),
+    ));
+  }
 
   Options? get _auth =>
       _token == null ? null : Options(headers: {'Authorization': 'Bearer $_token'});
