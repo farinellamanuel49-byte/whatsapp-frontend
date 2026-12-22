@@ -34,6 +34,13 @@
                 <category android:name="android.intent.category.BROWSABLE"/>
                 <data android:scheme="sceriffo"/>
             </intent-filter>
+            <!-- Ritorno OAuth Microsoft (PKCE manuale, niente appauth) -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="sceriffoauth"/>
+            </intent-filter>
         </activity>
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->

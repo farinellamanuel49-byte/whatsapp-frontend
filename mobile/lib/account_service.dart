@@ -1,10 +1,14 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 
+import 'package:app_links/app_links.dart';
+import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter_appauth/flutter_appauth.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import 'config.dart';
 import 'download_manager.dart';
@@ -35,7 +39,6 @@ class AccountService extends ChangeNotifier {
       'MICROSOFT_CLIENT_ID',
       defaultValue: '3f82ebec-6a9b-413c-bb14-d694167f4a8e');
   static const _msRedirect = 'sceriffoauth://oauth';
-  final FlutterAppAuth _appAuth = FlutterAppAuth();
 
   String? _token;
   Map<String, dynamic>? _user;
@@ -229,71 +232,120 @@ class AccountService extends ChangeNotifier {
     }
   }
 
-  /// Login Microsoft: OAuth2 + PKCE diretto con Azure AD
-  /// (public client, niente secret). L'app ottiene code+verifier e li
-  /// manda al backend che scambia il code e valida l'identità.
+  /// Login Microsoft: OAuth2 + PKCE manuale. Si apre il browser
+  /// esterno sulla pagina Microsoft; al ritorno il deep link
+  /// sceriffoauth://oauth riporta code+state all'app, che li manda
+  /// al backend per lo scambio (public client, niente secret).
+  /// flutter_appauth è stato sostituito: la Custom Tab non risolveva
+  /// il custom scheme (ERR_UNKNOWN_URL_SCHEME).
   Future<bool> loginMicrosoft() async {
     if (_msClientId.isEmpty) {
       _error = 'Login Microsoft non configurato (manca client ID)';
       notifyListeners();
       return false;
     }
-    late final AuthorizationResponse result;
-    try {
-      result = await _appAuth.authorize(
-        AuthorizationRequest(
-          _msClientId,
-          _msRedirect,
-          serviceConfiguration: AuthorizationServiceConfiguration(
-            authorizationEndpoint:
-                'https://login.microsoftonline.com/common/oauth2/v2.0/authorize',
-            tokenEndpoint:
-                'https://login.microsoftonline.com/common/oauth2/v2.0/token',
-          ),
-          issuer: 'https://login.microsoftonline.com/common/v2.0',
-          scopes: const ['openid', 'profile', 'email'],
-          promptValues: const ['select_account'],
-        ),
-      );
-    } on FlutterAppAuthUserCancelledException {
-      return false;
-    } catch (e) {
-      _error = 'Microsoft Sign-In: $e';
-      notifyListeners();
-      return false;
-    }
-    final code = result.authorizationCode;
-    final verifier = result.codeVerifier;
-    if (code == null || verifier == null) {
-      _error = 'Microsoft non ha restituito il codice';
-      notifyListeners();
-      return false;
-    }
 
-    _busy = true;
-    _error = null;
-    notifyListeners();
+    // PKCE: verifier casuale, challenge = base64url(sha256(verifier))
+    final rng = Random.secure();
+    String rand(int bytes) => base64UrlEncode(
+            List.generate(bytes, (_) => rng.nextInt(256)))
+        .replaceAll('=', '');
+    final verifier = rand(64);
+    final challenge = base64UrlEncode(
+            sha256.convert(ascii.encode(verifier)).bytes)
+        .replaceAll('=', '');
+    final state = rand(16);
+
+    final authUrl = Uri.https(
+      'login.microsoftonline.com',
+      '/common/oauth2/v2.0/authorize',
+      {
+        'client_id': _msClientId,
+        'response_type': 'code',
+        'redirect_uri': _msRedirect,
+        'scope': 'openid profile email',
+        'state': state,
+        'code_challenge': challenge,
+        'code_challenge_method': 'S256',
+        'prompt': 'select_account',
+      },
+    );
+
+    // Ascolta il deep link di ritorno (warm + cold start).
+    final appLinks = AppLinks();
+    final completer = Completer<Uri>();
+    final sub = appLinks.uriLinkStream.listen((uri) {
+      if (!completer.isCompleted && uri.scheme == 'sceriffoauth') {
+        completer.complete(uri);
+      }
+    });
     try {
-      final r = await _dio().post<Map<String, dynamic>>(
-        '/account/oauth/microsoft/exchange',
-        data: {'code': code, 'codeVerifier': verifier},
+      final initial = await appLinks.getInitialLink();
+      if (initial != null &&
+          initial.scheme == 'sceriffoauth' &&
+          !completer.isCompleted) {
+        completer.complete(initial);
+      }
+
+      final launched = await launchUrl(authUrl,
+          mode: LaunchMode.externalApplication);
+      if (!launched) {
+        _error = 'Impossibile aprire il browser';
+        notifyListeners();
+        return false;
+      }
+
+      final uri = await completer.future.timeout(
+        const Duration(minutes: 3),
+        onTimeout: () => Uri.parse('sceriffoauth://oauth?error=timeout'),
       );
-      final data = r.data ?? {};
-      _token = data['token'] as String?;
-      _user = data['user'] as Map<String, dynamic>?;
-      final p = await SharedPreferences.getInstance();
-      await p.setString(_kToken, _token ?? '');
-      await p.setString(_kUser, jsonEncode(_user ?? {}));
-      return isLoggedIn;
-    } on DioException catch (e) {
-      final d = e.response?.data;
-      _error = d is Map && d['error'] != null
-          ? d['error'].toString()
-          : (e.message ?? 'Errore di rete');
-      return false;
-    } finally {
-      _busy = false;
+      final err = uri.queryParameters['error'];
+      if (err != null) {
+        _error = err == 'timeout'
+            ? 'Login Microsoft scaduto'
+            : 'Login Microsoft annullato';
+        notifyListeners();
+        return false;
+      }
+      if (uri.queryParameters['state'] != state) {
+        _error = 'Login Microsoft: state non valido';
+        notifyListeners();
+        return false;
+      }
+      final code = uri.queryParameters['code'];
+      if (code == null || code.isEmpty) {
+        _error = 'Microsoft non ha restituito il codice';
+        notifyListeners();
+        return false;
+      }
+
+      _busy = true;
+      _error = null;
       notifyListeners();
+      try {
+        final r = await _dio().post<Map<String, dynamic>>(
+          '/account/oauth/microsoft/exchange',
+          data: {'code': code, 'codeVerifier': verifier},
+        );
+        final data = r.data ?? {};
+        _token = data['token'] as String?;
+        _user = data['user'] as Map<String, dynamic>?;
+        final p = await SharedPreferences.getInstance();
+        await p.setString(_kToken, _token ?? '');
+        await p.setString(_kUser, jsonEncode(_user ?? {}));
+        return isLoggedIn;
+      } on DioException catch (e) {
+        final d = e.response?.data;
+        _error = d is Map && d['error'] != null
+            ? d['error'].toString()
+            : (e.message ?? 'Errore di rete');
+        return false;
+      } finally {
+        _busy = false;
+        notifyListeners();
+      }
+    } finally {
+      await sub.cancel();
     }
   }
 
