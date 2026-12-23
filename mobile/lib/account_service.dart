@@ -30,7 +30,7 @@ class AccountService extends ChangeNotifier {
   static const _googleServerClientId = String.fromEnvironment(
       'GOOGLE_SERVER_CLIENT_ID',
       defaultValue:
-          '405846189224-r9b7dc6c7tsptai26em3rqfdfldgctqa.apps.googleusercontent.com');
+          '405846189224-vcn98t9dm09m2eeim3ndk3hdiof48tap.apps.googleusercontent.com');
   static bool _googleInit = false;
 
   /// Azure AD app registration (public client). Client ID di

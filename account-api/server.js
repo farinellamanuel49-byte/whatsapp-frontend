@@ -27,6 +27,7 @@ const PORT = Number(process.env.PORT) || 8090
 const DATA_FILE = process.env.DATA_FILE || path.join(__dirname, "account-data.json")
 const API_KEY = process.env.API_KEY || ""
 const GOOGLE_CLIENT_IDS = (process.env.GOOGLE_CLIENT_IDS ||
+  "405846189224-vcn98t9dm09m2eeim3ndk3hdiof48tap.apps.googleusercontent.com," +
   "405846189224-r9b7dc6c7tsptai26em3rqfdfldgctqa.apps.googleusercontent.com")
   .split(",")
   .map((s) => s.trim())
