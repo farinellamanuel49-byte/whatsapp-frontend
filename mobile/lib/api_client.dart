@@ -65,7 +65,10 @@ class ApiClient {
   final Dio dio;
 
   static const _ytSearchUrl = 'https://www.youtube.com/youtubei/v1/search';
+  static const _ytPlayerUrl = 'https://www.youtube.com/youtubei/v1/player';
   static const _ytApiKey = 'AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8';
+  static const _ytAndroidUa =
+      'com.google.android.youtube/20.10.38 (Linux; U; Android 11) gzip';
 
   void syncBaseUrl() => dio.options.baseUrl = settings.baseUrl;
 
@@ -119,8 +122,16 @@ class ApiClient {
     final u = url ?? '';
     final q = query ?? '';
 
-    // YouTube (o ricerca testuale): Cobalt self-hosted.
+    // YouTube (o ricerca testuale): download audio diretto via InnerTube
+    // (l'IP del telefono non è flaggato come quello del server), fallback Cobalt.
     if (u.isEmpty || _isYoutubeUrl(u) || !_isSocialUrl(u)) {
+      if (audio) {
+        try {
+          final direct = await _youtubeAudioDirect(
+              query: q, url: u, cancelToken: cancelToken);
+          if (direct != null) return direct;
+        } catch (_) {}
+      }
       return _resolveCobalt(query: q, url: u, audio: audio, quality: quality, cancelToken: cancelToken);
     }
     // TikTok/Instagram/Facebook: endpoint IIS.
@@ -173,6 +184,117 @@ class ApiClient {
       }
     }
     return null;
+  }
+
+  // ---------- YouTube diretto (InnerTube player, senza login) ----------
+
+  /// Estrae l'11-char videoId da un URL YouTube (watch, youtu.be, shorts,
+  /// embed, live, music.youtube.com). Ritorna null se non è un URL video.
+  static String? _youtubeVideoId(String url) {
+    final m = RegExp(
+            r'(?:[?&]v=|youtu\.be/|/shorts/|/embed/|/live/|/watch\?v=)'
+            r'([A-Za-z0-9_-]{11})')
+        .firstMatch(url);
+    return m?.group(1);
+  }
+
+  /// Risolve un download audio YouTube senza passare da Cobalt:
+  /// POST a youtubei/v1/player con client ANDROID (nessun login richiesto
+  /// da IP residenziale), poi URL googlevideo diretto. L'URL è legato
+  /// all'IP del telefono che lo scarica — nessun proxy coinvolto.
+  /// Ritorna null se non risolvibile (poi si usa il fallback Cobalt).
+  Future<MediaInfo?> _youtubeAudioDirect({
+    required String query,
+    required String url,
+    CancelToken? cancelToken,
+  }) async {
+    var videoId = _youtubeVideoId(url);
+    if (videoId == null) {
+      // Query testuale o URL non-YouTube: cerca il videoId.
+      var term = url;
+      if (term.startsWith('ytsearch')) {
+        term = term.replaceFirst(RegExp(r'^ytsearch\d*:'), '');
+      }
+      if (term.isEmpty || term.startsWith('http')) term = query;
+      if (term.isEmpty) return null;
+      videoId = await _youtubeSearchId(term);
+      if (videoId == null) return null;
+    }
+
+    final Map<String, dynamic> data;
+    try {
+      final r = await dio.post<Map<String, dynamic>>(
+        _ytPlayerUrl,
+        queryParameters: {'key': _ytApiKey, 'alt': 'json'},
+        data: {
+          'context': {
+            'client': {
+              'clientName': 'ANDROID',
+              'clientVersion': '20.10.38',
+              'androidSdkVersion': 30,
+              'osName': 'Android',
+              'osVersion': '11',
+              'hl': 'it',
+              'gl': 'IT',
+            },
+          },
+          'videoId': videoId,
+          'contentCheckOk': true,
+          'racyCheckOk': true,
+        },
+        options: Options(
+          headers: {
+            'Content-Type': 'application/json',
+            'User-Agent': _ytAndroidUa,
+            'X-YouTube-Client-Name': '3',
+            'X-YouTube-Client-Version': '20.10.38',
+          },
+          receiveTimeout: const Duration(seconds: 20),
+        ),
+        cancelToken: cancelToken,
+      );
+      data = r.data ?? {};
+    } catch (_) {
+      return null;
+    }
+
+    final playability = data['playabilityStatus'];
+    if (playability is Map && playability['status'] != 'OK') return null;
+
+    final streaming = data['streamingData'];
+    final formats = streaming is Map ? streaming['adaptiveFormats'] : null;
+    if (formats is! List) return null;
+
+    String? bestUrl;
+    String bestExt = 'm4a';
+    var bestScore = -1;
+    for (final f in formats) {
+      if (f is! Map<String, dynamic>) continue;
+      final mime = '${f['mimeType'] ?? ''}';
+      if (!mime.startsWith('audio/')) continue;
+      final u2 = f['url'];
+      if (u2 is! String || u2.isEmpty) continue; // skip signatureCipher
+      final br = f['bitrate'] is num ? (f['bitrate'] as num).toInt() : 0;
+      final score = br;
+      if (score > bestScore) {
+        bestScore = score;
+        bestUrl = u2;
+        bestExt = mime.contains('webm') ? 'webm' : 'm4a';
+      }
+    }
+    if (bestUrl == null) return null;
+
+    final details = data['videoDetails'];
+    final title = details is Map ? '${details['title'] ?? ''}'.trim() : '';
+    final lenSec = details is Map ? details['lengthSeconds'] : null;
+
+    return MediaInfo(
+      title: title.isNotEmpty ? title : 'YouTube $videoId',
+      url: bestUrl,
+      ext: bestExt,
+      thumbnail: details is Map ? '${details['thumbnail']?['thumbnails']?.last?['url'] ?? ''}' : null,
+      durationSec: lenSec is num ? lenSec.toDouble() : null,
+    );
   }
 
   /// Flusso Cobalt: URL YouTube → POST /api/json → URL file diretto.
