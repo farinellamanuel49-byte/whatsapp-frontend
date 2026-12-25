@@ -39,6 +39,7 @@ class AccountService extends ChangeNotifier {
       'MICROSOFT_CLIENT_ID',
       defaultValue: '3f82ebec-6a9b-413c-bb14-d694167f4a8e');
   static const _msRedirect = 'sceriffoauth://oauth';
+  static const _kMsPending = 'sceriffo_ms_pending';
 
   String? _token;
   Map<String, dynamic>? _user;
@@ -71,6 +72,7 @@ class AccountService extends ChangeNotifier {
     }
     if (_token == null) _user = null;
     notifyListeners();
+    unawaited(resumeMicrosoftLogin());
   }
 
   /// L'account API gira come processo Node standalone sulla porta
@@ -256,6 +258,15 @@ class AccountService extends ChangeNotifier {
         .replaceAll('=', '');
     final state = rand(16);
 
+    // Salva il PKCE: se il SO uccide l'app mentre sei nel browser,
+    // al cold start resumeMicrosoftLogin() riprende lo scambio.
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_kMsPending, jsonEncode({
+      'verifier': verifier,
+      'state': state,
+      'ts': DateTime.now().millisecondsSinceEpoch,
+    }));
+
     final authUrl = Uri.https(
       'login.microsoftonline.com',
       '/common/oauth2/v2.0/authorize',
@@ -319,34 +330,74 @@ class AccountService extends ChangeNotifier {
         return false;
       }
 
-      _busy = true;
-      _error = null;
-      notifyListeners();
-      try {
-        final r = await _dio().post<Map<String, dynamic>>(
-          '/account/oauth/microsoft/exchange',
-          data: {'code': code, 'codeVerifier': verifier},
-        );
-        final data = r.data ?? {};
-        _token = data['token'] as String?;
-        _user = data['user'] as Map<String, dynamic>?;
-        final p = await SharedPreferences.getInstance();
-        await p.setString(_kToken, _token ?? '');
-        await p.setString(_kUser, jsonEncode(_user ?? {}));
-        return isLoggedIn;
-      } on DioException catch (e) {
-        final d = e.response?.data;
-        _error = d is Map && d['error'] != null
-            ? d['error'].toString()
-            : (e.message ?? 'Errore di rete');
-        return false;
-      } finally {
-        _busy = false;
-        notifyListeners();
-      }
+      return await _msExchange(code, verifier);
     } finally {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(_kMsPending);
       await sub.cancel();
     }
+  }
+
+  /// Scambia code+verifier PKCE con il backend e salva la sessione.
+  Future<bool> _msExchange(String code, String verifier) async {
+    _busy = true;
+    _error = null;
+    notifyListeners();
+    try {
+      final r = await _dio().post<Map<String, dynamic>>(
+        '/account/oauth/microsoft/exchange',
+        data: {'code': code, 'codeVerifier': verifier},
+      );
+      final data = r.data ?? {};
+      _token = data['token'] as String?;
+      _user = data['user'] as Map<String, dynamic>?;
+      final p = await SharedPreferences.getInstance();
+      await p.setString(_kToken, _token ?? '');
+      await p.setString(_kUser, jsonEncode(_user ?? {}));
+      return isLoggedIn;
+    } on DioException catch (e) {
+      final d = e.response?.data;
+      _error = d is Map && d['error'] != null
+          ? d['error'].toString()
+          : (e.message ?? 'Errore di rete');
+      return false;
+    } finally {
+      _busy = false;
+      notifyListeners();
+    }
+  }
+
+  /// Riprende un login Microsoft interrotto da cold start: se l'app è
+  /// stata riaperta dal deep link sceriffoauth:// e c'è un PKCE
+  /// pendente valido, completa lo scambio del code.
+  Future<void> resumeMicrosoftLogin() async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      final raw = p.getString(_kMsPending);
+      if (raw == null) return;
+      final pending = jsonDecode(raw);
+      if (pending is! Map) {
+        await p.remove(_kMsPending);
+        return;
+      }
+      final ts = pending['ts'] is num ? (pending['ts'] as num).toInt() : 0;
+      final age = DateTime.now().millisecondsSinceEpoch - ts;
+      if (age > 10 * 60 * 1000) {
+        await p.remove(_kMsPending);
+        return;
+      }
+      final appLinks = AppLinks();
+      final uri = await appLinks.getInitialLink();
+      if (uri == null || uri.scheme != 'sceriffoauth') return;
+      await p.remove(_kMsPending);
+      final err = uri.queryParameters['error'];
+      if (err != null || uri.queryParameters['state'] != pending['state']) {
+        return;
+      }
+      final code = uri.queryParameters['code'];
+      if (code == null || code.isEmpty) return;
+      await _msExchange(code, '${pending['verifier']}');
+    } catch (_) {}
   }
 
   Future<void> logout() async {
